@@ -4,3 +4,5 @@
 .vercel/
 .vercel-dev*.log
 node_modules/
+
+.vercel
