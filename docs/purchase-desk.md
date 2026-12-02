@@ -36,6 +36,12 @@ The script retains other invoices and replaces only the current invoice's record
 
 Missing expiry, batch, rate, medicine, pack or quantity remains unresolved. Month/year expiry is kept as month precision, not an invented day. Batch characters and decimal points are not repaired by guessing. A valid-looking but incorrect OCR result is still possible: every row must be checked.
 
+## Digital invoices (no scan, no OCR)
+
+If a supplier sends the invoice as a PDF exported from their billing software (a PDF whose text you can select), upload it exactly like a scan. The desk detects that the page has real text and no picture of the whole page, and reads the values straight from that text. Every cell is then exact: no misread digits, and no recheck pass is needed. The table header must contain a product/item column and a quantity column plus at least two more of: pack, batch, expiry, MRP, net rate, GST, discount, amount. The plain **Rate** column is deliberately not used as the net rate. A page the reader cannot make sense of, and every scan (even a scan with a hidden OCR text layer, which can be wrong), goes through the normal scan reader. The same checks still apply: net rate arithmetic, stock-list name and MRP, and your count of rows on the page. Rows read from text note "batch and expiry copied from the invoice's own text" when auto-checked.
+
+Spreadsheet (Excel/CSV) invoices are not read yet.
+
 ## Progress bar
 
 One bar at the top covers the whole job. The first half is the desk's work (reading the pages, then rechecking and refining doubtful values, with the current page and cell shown); the second half is yours (rows checked, including those ticked by rules). It reaches 100% only when every row is checked. A step that was stopped or interrupted says so instead of looking finished.

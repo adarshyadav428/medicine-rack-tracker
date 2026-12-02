@@ -127,3 +127,10 @@ Best case simulation (stock list holds every name and MRP): 61 of 130 rows have 
 - **Invoice total removed.** The "Expected sum of printed line amounts" field and its checks are gone. The per-row amount stays (the net arithmetic needs it), but a missing amount no longer blocks a row.
 - **Row counts pre-filled** (`prefillRowCounts`) when printed row numbers run 1..n; the owner still confirms them against crossed-out lines.
 - Open: Sharma GST is unmapped so its net cannot be calculated; Guddu SGST/CGST still unread; batch and expiry accuracy has no ground truth.
+
+## 2 December 2026 (night, later) — digital invoice reader
+
+- New `purchase-text.js` (pure, UMD, unit-tested in `tests/purchase-text.test.js`): `readTextTable(items, {width,height})` finds the header line (product + qty + 2 more known columns), maps columns by header text, groups body lines into rows (wrapped names join the row above, a Total line stops the table) and returns rows in the scan reader's shape with `confidence: 100` per cell, plus a synthetic `layout` (`profile: "text"`). Plain `Rate` is ignored on purpose; split CGST+SGST are summed into GST; a table with no row-number column gets `unprintedLine`.
+- `purchase-ocr.js` `renderFile` now also yields `textItems` for a PDF page that has no full-page picture (a scan's hidden OCR text layer is never trusted). `readPage(..., digital)` returns the text reading with `page.source = "text"` and no OCR; any page the text reader cannot parse falls back to OCR.
+- `tests/purchase-digital.browser.cjs` prints a synthetic invoice to PDF and asserts exact values with `source === "text"`. Not in `npm test` (needs Playwright and network for PDF.js).
+- Unknown until a real digital sample arrives: each supplier's actual header wording and layout. The classifier in `classify()` is the one place to extend. Re-reading a text page from its stored image uses OCR (text items are not stored). Excel/CSV not supported.

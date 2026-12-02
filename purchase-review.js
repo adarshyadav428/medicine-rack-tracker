@@ -206,7 +206,9 @@ export function autoCheck(draft, page, row, knowledge) {
       `Net ${facts.net.printed.toFixed(2)} matches ${facts.basis === "gross" ? "amount ÷ qty × discount × GST" : "amount ÷ qty"}`,
       "name matches stock list",
       "MRP matches known price",
-      "batch and expiry read clearly (not independently verified)",
+      page.source === "text"
+        ? "batch and expiry copied from the invoice's own text"
+        : "batch and expiry read clearly (not independently verified)",
     ],
   };
 }

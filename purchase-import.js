@@ -1367,6 +1367,8 @@ async function upload(
             (status, percent) =>
               progress(`${file.name}, page ${item.filePage}: ${status}`, percent),
             templates[chosen || active?.seller]?.layout,
+            false,
+            item.textItems,
           );
         } catch (error) {
           if (batchStopped) throw error;

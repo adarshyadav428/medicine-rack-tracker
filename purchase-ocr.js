@@ -1,4 +1,5 @@
 const C = globalThis.PurchaseCore;
+const TX = globalThis.PurchaseText;
 const TESS =
   "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js";
 const PDF = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/";
@@ -194,6 +195,34 @@ export async function* renderFile(file, onOpen = () => {}) {
               fn === pdfjs.OPS.paintImageXObject ? ops.argsArray[j][0] : null,
             )
             .filter(Boolean);
+          // A page is a scan when a picture of the whole page sits under it. Any
+          // text on a scan is a hidden OCR layer, which can be wrong, so it is
+          // never trusted; only a page with no such picture is read as digital.
+          let scanned = false;
+          for (const id of imageOps.slice(0, 4)) {
+            const img = await new Promise((resolve) => page.objs.get(id, resolve));
+            if (
+              img?.width &&
+              Math.abs(img.width / img.height - v.width / v.height) < 0.1 &&
+              img.width >= 0.8 * v.width
+            )
+              scanned = true;
+          }
+          let textItems = null;
+          if (!scanned) {
+            const content = await page.getTextContent();
+            const items = content.items
+              .filter((t) => typeof t.str === "string")
+              .map((t) => ({
+                str: t.str,
+                x: t.transform[4],
+                y: v.height - t.transform[5],
+                w: t.width,
+                h: t.height || Math.hypot(t.transform[2], t.transform[3]),
+              }));
+            if (items.length >= (TX?.MIN_ITEMS ?? 30))
+              textItems = { items, width: v.width, height: v.height };
+          }
           if (imageOps.length === 1) {
             const img = await new Promise((resolve) =>
               page.objs.get(imageOps[0], resolve),
@@ -213,7 +242,7 @@ export async function* renderFile(file, onOpen = () => {}) {
           const c = canvas(vp.width, vp.height);
           await page.render({ canvasContext: c.getContext("2d"), viewport: vp })
             .promise;
-          item = { canvas: c, filePage: i };
+          item = { canvas: c, filePage: i, textItems };
         } catch (error) {
           checkStop();
           item = { filePage: i, error: error.message || "PDF page could not be opened." };
@@ -1194,7 +1223,30 @@ export async function readPage(
   progress,
   savedLayout,
   alreadyStraightened = false,
+  digital = null,
 ) {
+  const fromText = digital && TX ? TX.readTextTable(digital.items, digital) : null;
+  if (fromText) {
+    // A digital invoice: the values come straight from the PDF's text, so no
+    // OCR runs and every cell is exact. The same arithmetic checks still apply.
+    progress?.("Reading digital invoice text", 100);
+    return {
+      image: await blobOf(source),
+      width: source.width,
+      height: source.height,
+      layout: fromText.layout,
+      meta: C.metadata(fromText.text),
+      ocrText: fromText.text,
+      continued: C.metadata(fromText.text).continued,
+      printedPage: C.metadata(fromText.text).printedPage,
+      expectedRows: "",
+      countConfirmed: false,
+      rows: fromText.rows,
+      error: "",
+      unmatched: fromText.unmatched,
+      source: "text",
+    };
+  }
   const c = alreadyStraightened ? source : deskew(source),
     w = await getWorker(progress);
   progress?.("Reading invoice headings", 0);
