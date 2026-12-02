@@ -100,7 +100,8 @@
   const GST_SLABS = [0, 5, 12, 18, 28];
   function netCheck(row, basis, mapped = null) {
     const none = { status: "unknown", printed: number(row.net), calculated: null };
-    if (!basis || row.netMode === "calculate") return none;
+    // A net the desk calculated itself cannot be checked against the same figures.
+    if (!basis || row.netMode === "calculate" || row.netDerived) return none;
     const amount = number(row.amount),
       qty = number(row.qty);
     if (amount === null || !(qty > 0)) return none;
@@ -139,6 +140,28 @@
     return repaired === null
       ? { status: "disagree", printed, calculated }
       : { status: "repair", printed, calculated, repaired };
+  }
+  // For a supplier that prints no net rate: the net the row's own figures give.
+  // Only offered where the supplier's basis is known and the inputs read cleanly.
+  function derivedNet(row, basis) {
+    if (!basis) return null;
+    const amount = number(row.amount),
+      qty = number(row.qty);
+    if (!(amount > 0) || !(qty > 0) || !Number.isInteger(qty)) return null;
+    let net = amount / qty;
+    if (basis === "gross") {
+      const gst = number(row.gst),
+        discount = number(row.discount);
+      if (gst === null || discount === null || gst > 100 || discount > 100)
+        return null;
+      net *= (1 - discount / 100) * (1 + gst / 100);
+    }
+    net = round2(net);
+    // A calculated net above the printed MRP means the amount or quantity was
+    // misread (e.g. a lost decimal point), so nothing is offered.
+    const mrp = number(row.mrp);
+    if (mrp > 0 && net > mrp) return null;
+    return net;
   }
   // The whole-number quantity that the printed net rate, amount (and discount
   // and GST) jointly imply. Only offered for a quantity the OCR did not read
@@ -187,8 +210,6 @@
       issues.push(
         "Net rate is missing, unclear, or its calculation basis is unconfirmed.",
       );
-    if (number(row.amount) === null)
-      issues.push("Printed line amount is missing or unclear.");
     if (netRate(row) > number(row.mrp))
       issues.push("Net rate exceeds MRP; resolve the rate or unit mismatch.");
     return issues;
@@ -253,23 +274,6 @@
     if (serials.some((n, i) => n !== i + 1) && !perPageSequence)
       issues.push(
         "Printed row numbers must run from 1 without gaps or duplicates, across the invoice or on each page. Check missing or repeated rows.",
-      );
-    const amounts = rows.map((r) => number(r.amount));
-    const expected = number(doc.expectedAmount);
-    if (amounts.some((n) => n === null))
-      issues.push(
-        "Resolve every printed line amount, including cancelled lines, to check the invoice arithmetic.",
-      );
-    if (expected === null)
-      issues.push(
-        "Enter the expected sum of printed line amounts from the complete invoice.",
-      );
-    else if (
-      !amounts.some((n) => n === null) &&
-      Math.abs(amounts.reduce((a, b) => a + b, 0) - expected) > 0.021
-    )
-      issues.push(
-        "Printed line amounts do not match the expected sum. Cancellations remain in this printed-total check.",
       );
     return [...new Set(issues)];
   }
@@ -352,7 +356,11 @@
             netRate(row) ?? row.net,
             row.netMode === "calculate"
               ? "Calculated from confirmed pre-adjustment amount"
-              : "Printed",
+              : row.netDerived
+                ? "Calculated from amount and quantity (supplier prints no net rate)"
+                : row.netEntered
+                  ? "Entered by owner"
+                  : "Printed",
             number(row.amount) ?? row.amount,
             row.gst,
             row.discount,
@@ -452,6 +460,7 @@
     netRate,
     supplierBasis,
     netCheck,
+    derivedNet,
     impliedQuantity,
     rowIssues,
     pageIssues,

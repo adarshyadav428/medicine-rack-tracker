@@ -31,10 +31,24 @@ The script retains other invoices and replaces only the current invoice's record
 3. Check supplier, invoice number and date. For each page, enter its printed row count and confirm the cancellation marks. Select each row, compare with the original scan, correct any errors, then choose **Checked against scan · next**. There is no bulk “trust OCR” button. Amber underlines indicate low reading confidence or differing readings, not a calibrated probability of error.
 4. Use **Cancelled / not supplied** and a reason for cancelled lines. They stay in the invoice record and printed-amount reconciliation but never enter received purchases. Quantity is the final quantity received. **Free is not extracted or used.**
 5. Keep the printed net rate. Only when absent, choose Calculate and explicitly confirm that the line amount is before GST and discount. Calculation: amount × (1 + GST/100) × (1 − discount/100) ÷ quantity. Do not apply this to a line amount already discounted or taxed.
-6. Add missing pages with **Add remaining pages**. Confirm completeness and enter the expected sum of printed line amounts, including cancellations. This is not necessarily the grand total: invoice-level tax, discount and rounding may use a different basis. A mismatch keeps all items out of Verified purchases.
+6. Add missing pages with **Add remaining pages**. Confirm that all pages are present. No invoice total is asked for: the line amount is only used to check each row's net rate.
 7. Download the spreadsheet. It contains **Verified purchases**, **Needs checking**, and **Invoice record**. It opens in Excel or Google Sheets. It is **not** an inventory replacement file.
 
 Missing expiry, batch, rate, medicine, pack or quantity remains unresolved. Month/year expiry is kept as month precision, not an invented day. Batch characters and decimal points are not repaired by guessing. A valid-looking but incorrect OCR result is still possible: every row must be checked.
+
+## Digital invoices (no scan, no OCR)
+
+If a supplier sends the invoice as a PDF exported from their billing software (a PDF whose text you can select), upload it exactly like a scan. The desk detects that the page has real text and no picture of the whole page, and reads the values straight from that text. Every cell is then exact: no misread digits, and no recheck pass is needed. The table header must contain a product/item column and a quantity column plus at least two more of: pack, batch, expiry, MRP, net rate, GST, discount, amount. The plain **Rate** column is deliberately not used as the net rate. A page the reader cannot make sense of, and every scan (even a scan with a hidden OCR text layer, which can be wrong), goes through the normal scan reader. The same checks still apply: net rate arithmetic, stock-list name and MRP, and your count of rows on the page. Rows read from text note "batch and expiry copied from the invoice's own text" when auto-checked.
+
+Spreadsheet (Excel/CSV) invoices are not read yet.
+
+## Progress bar
+
+One bar at the top covers the whole job. The first half is the desk's work (reading the pages, then rechecking and refining doubtful values, with the current page and cell shown); the second half is yours (rows checked, including those ticked by rules). It reaches 100% only when every row is checked. A step that was stopped or interrupted says so instead of looking finished.
+
+## Net rate you type
+
+The Net rate cell can always be typed. If a supplier prints no net rate (Pashu, Sharma), the desk calculates one from the row's own figures where it safely can (Pashu: amount ÷ quantity; Sharma needs GST read) and labels it **calculated**: it checks nothing, so it is never auto-checked and the export says "Calculated from amount and quantity". Typing a value replaces it and is recorded as **entered by owner**; it is then checked against the row's arithmetic like a printed one. Changing the quantity, amount, discount or GST of a calculated row recalculates it.
 
 ## Checks the desk makes for you
 

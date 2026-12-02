@@ -35,19 +35,6 @@ function canonical(key, value) {
   return /[\p{L}\p{N}]/u.test(text) ? text.replace(/\s+/g, " ") : null;
 }
 
-function invoiceTotalsMismatch(draft) {
-  const expected = CORE.number(draft.expectedAmount);
-  const amounts = draft.pages.flatMap((page) =>
-    page.rows.map((row) => CORE.number(row.amount)),
-  );
-  return (
-    expected !== null &&
-    amounts.length > 0 &&
-    amounts.every((value) => value !== null) &&
-    Math.abs(amounts.reduce((a, b) => a + b, 0) - expected) > 0.021
-  );
-}
-
 function mappedFields(page) {
   return new Set(page.layout?.columns?.map((column) => column.type));
 }
@@ -56,7 +43,6 @@ export function fieldIssue(
   row,
   key,
   mapped,
-  totalsMismatch = false,
   basis = null,
 ) {
   if (row.reviewed || row.cancelled || (key === "pack" && row.combinedPack))
@@ -67,8 +53,9 @@ export function fieldIssue(
       : "";
   if (OPTIONAL.has(key) && !mapped.has(key) && row.netMode !== "calculate")
     return "";
-  if (key === "amount" && totalsMismatch)
-    return "Check the printed line amount against the invoice total.";
+  // The line amount only matters through the net rate it produces, and that
+  // is checked on the net rate itself.
+  if (key === "amount" && row.netMode !== "calculate") return "";
   if (
     ["net", "mrp"].includes(key) &&
     CORE.netRate(row) > CORE.number(row.mrp) &&
@@ -157,10 +144,10 @@ export function autoCheck(draft, page, row, knowledge) {
     blockers.push("Confirm the row count and crossed-out items on this page first.");
   if (page.error || page.layout?.layoutIssue)
     blockers.push(page.error || page.layout.layoutIssue);
-  if (row.netMode !== "printed") blockers.push("Net rate is calculated, not printed.");
+  if (row.netMode !== "printed")
+    blockers.push("Net rate is not yet entered or calculated.");
   blockers.push(...CORE.rowIssues(row));
   const facts = rowFacts(draft, page, row, knowledge);
-  const mismatch = invoiceTotalsMismatch(draft);
   for (const key of ROW_FIELDS) {
     // Printed row number and pack are descriptive, not purchase figures: they
     // only need to be present. Everything else must have clear, agreeing reads.
@@ -175,13 +162,15 @@ export function autoCheck(draft, page, row, knowledge) {
       ? canonical(key, row[key]) === null && !(key === "pack" && row.combinedPack)
         ? "Missing or unclear value."
         : ""
-      : fieldIssue(row, key, facts.mapped, mismatch, facts.basis);
+      : fieldIssue(row, key, facts.mapped, facts.basis);
     if (reason)
       blockers.push(`${CORE.fields.find(([k]) => k === key)[1]}: ${reason}`);
   }
   if (facts.net.status !== "agree")
     blockers.push(
-      facts.net.status === "plausible"
+      row.netDerived
+        ? "Net rate was calculated from this row's own amount and quantity, so it is not independently confirmed."
+        : facts.net.status === "plausible"
         ? "Net rate cannot be confirmed by arithmetic because GST is not read for this supplier."
         : "Net rate is not confirmed by the row's own arithmetic.",
     );
@@ -217,9 +206,53 @@ export function autoCheck(draft, page, row, knowledge) {
       `Net ${facts.net.printed.toFixed(2)} matches ${facts.basis === "gross" ? "amount ÷ qty × discount × GST" : "amount ÷ qty"}`,
       "name matches stock list",
       "MRP matches known price",
-      "batch and expiry read clearly (not independently verified)",
+      page.source === "text"
+        ? "batch and expiry copied from the invoice's own text"
+        : "batch and expiry read clearly (not independently verified)",
     ],
   };
+}
+
+// A supplier that prints no net rate: fill it from the row's own amount and
+// quantity (and discount and GST where Amount is printed before them). It is
+// marked as calculated, so it is never treated as independently confirmed.
+export function applyDerivedNets(draft) {
+  const basis = CORE.supplierBasis(draft.seller);
+  let derived = 0;
+  for (const page of draft.pages)
+    for (const row of page.rows) {
+      if (
+        row.netMode !== "calculate" ||
+        row.reviewed ||
+        row.cancelled ||
+        wasEdited(row, "net") ||
+        String(row.net ?? "").trim()
+      )
+        continue;
+      const net = CORE.derivedNet(row, basis);
+      if (net === null) continue;
+      row.net = net.toFixed(2);
+      row.netMode = "printed";
+      row.netDerived = { basis };
+      derived++;
+    }
+  return derived;
+}
+
+// Printed page numbers and row counts: when the printed row numbers run 1..n
+// the page's row count is known from the bill itself, so it is pre-filled.
+// The owner still confirms it, and crossed-out lines, against the scan.
+export function prefillRowCounts(draft) {
+  let filled = 0;
+  for (const page of draft.pages) {
+    if (String(page.expectedRows ?? "").trim() || !page.rows.length) continue;
+    const lines = page.rows.map((row) => CORE.number(row.line));
+    if (lines.every((n, i) => n === i + 1)) {
+      page.expectedRows = String(page.rows.length);
+      filled++;
+    }
+  }
+  return filled;
 }
 
 // A quantity that did not read as a whole number is restored only when the
@@ -247,7 +280,6 @@ export function reviewIssues(draft) {
   const pages = [...draft.pages].sort(
     (a, b) => CORE.number(a.printedPage) - CORE.number(b.printedPage),
   );
-  const mismatch = invoiceTotalsMismatch(draft);
   const basis = CORE.supplierBasis(draft.seller);
   if (
     !draft.identityConfirmed ||
@@ -263,13 +295,6 @@ export function reviewIssues(draft) {
     structure.push({
       key: "complete",
       reason: "Confirm that all pages of this invoice are present.",
-    });
-  if (CORE.number(draft.expectedAmount) === null || mismatch)
-    structure.push({
-      key: "expectedAmount",
-      reason: mismatch
-        ? "Printed amounts do not match the entered total."
-        : "Enter the expected sum of printed line amounts.",
     });
   let serial = 1;
   const continuousLines = pages.every((page) =>
@@ -315,7 +340,7 @@ export function reviewIssues(draft) {
         continue;
       }
       for (const key of ROW_FIELDS) {
-        const reason = fieldIssue(row, key, mapped, mismatch, basis);
+        const reason = fieldIssue(row, key, mapped, basis);
         if (reason) fields.push({ pageId, rowId: row.id, key, reason });
       }
     }
@@ -332,7 +357,6 @@ function candidates(draft, page) {
   )
     return [];
   const mapped = mappedFields(page);
-  const mismatch = invoiceTotalsMismatch(draft);
   const basis = CORE.supplierBasis(draft.seller);
   return page.rows
     .flatMap((row) => {
@@ -346,7 +370,7 @@ function candidates(draft, page) {
         (key) =>
           mapped.has(key) &&
           !wasEdited(row, key) &&
-          fieldIssue(row, key, mapped, mismatch, basis) &&
+          fieldIssue(row, key, mapped, basis) &&
           !(key === "net" && row.netMode === "calculate") &&
           (row.extraReadings?.[key]?.length ?? 0) < VARIANTS.length,
       ).map((key) => ({ row, key }));
@@ -391,19 +415,6 @@ function applyAgreement(draft, row, key, readings) {
     !respectsRow(row, key, first.value)
   )
     return false;
-  if (key === "amount") {
-    const expected = CORE.number(draft.expectedAmount);
-    const other = draft.pages.flatMap((page) =>
-      page.rows.filter((r) => r !== row).map((r) => CORE.number(r.amount)),
-    );
-    if (
-      expected !== null &&
-      other.every((n) => n !== null) &&
-      Math.abs(other.reduce((sum, n) => sum + n, 0) + comparable - expected) >
-        0.021
-    )
-      return false;
-  }
   row[key] = first.value;
   row.confidence ??= {};
   row.confidence[key] = Math.min(first.confidence, second.confidence);

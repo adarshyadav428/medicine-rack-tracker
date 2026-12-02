@@ -80,6 +80,14 @@
         <progress id="progress" max="100" value="0"></progress
         ><span id="progress-text" role="status" aria-live="polite"></span>
       </div>
+      <section id="journey" class="journey" aria-label="Overall progress" hidden>
+        <div class="journey-head">
+          <strong id="journey-title">Progress</strong
+          ><span id="journey-percent"></span>
+        </div>
+        <progress id="journey-bar" max="100" value="0"></progress>
+        <ol id="journey-steps" class="journey-steps"></ol>
+      </section>
       <p id="message" role="status" aria-live="polite"></p>
       <section id="import-receipt" class="panel import-receipt" hidden aria-labelledby="import-receipt-title">
         <h2 id="import-receipt-title">Import results</h2>
@@ -366,20 +374,7 @@
               <label class="check"
                 ><input id="complete" type="checkbox" />All pages, including the
                 final totals page, are here.</label
-              ><label
-                >Expected sum of printed line amounts (₹)<input
-                  id="expectedAmount"
-                  inputmode="decimal"
-                  placeholder="From the complete invoice"
-              /></label>
-              <p>
-                Extracted printed amounts: <strong id="amount-sum">—</strong
-                ><small
-                  >Includes cancelled lines to reconcile the printed bill. Use
-                  the sum before any invoice-level tax, discount or rounding; do
-                  not enter the grand total if it uses a different basis.</small
-                >
-              </p>
+              >
             </div>
             <ul id="invoice-issues"></ul>
             <p id="export-summary"></p>
@@ -394,6 +389,7 @@
     </footer>
     <script src="purchase-core.js"></script>
     <script src="purchase-names.js"></script>
+    <script src="purchase-text.js"></script>
     <dialog id="google-dialog">
       <form method="dialog">
         <h2>Connect your purchase sheet once</h2>
