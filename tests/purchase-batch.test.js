@@ -118,6 +118,23 @@ const assert = require("node:assert/strict"),
   console.log(
     "PASS save-all accepts only complete invoices with every row checked",
   );
+  const draftOf = (pages, totalPages = 4, complete = true) => ({
+    sources: [{ hash: "h", complete, totalPages }],
+    pages: pages.map((filePage) => ({ hash: "h", filePage })),
+  });
+  // Two invoices from one 4-page PDF: pages 1-2 and 3-4.
+  assert.equal(B.sourceFullyRetained([draftOf([1, 2]), draftOf([3, 4])], "h"), true);
+  // One invoice deleted: the remaining draft is still marked complete, but the
+  // file must be read again so pages 3-4 come back.
+  assert.equal(B.sourceFullyRetained([draftOf([1, 2])], "h"), false);
+  assert.equal(B.sourceFullyRetained([draftOf([1, 2]), draftOf([4])], "h"), false);
+  assert.equal(B.sourceFullyRetained([draftOf([1, 2, 3, 4], 4, false)], "h"), false);
+  assert.equal(B.sourceFullyRetained([], "h"), false);
+  assert.equal(B.sourceFullyRetained([draftOf([1], null)], "h"), true);
+  assert.equal(B.sourceFullyRetained([draftOf([1, 2])], "other"), false);
+  console.log(
+    "PASS a PDF is skipped as a duplicate only while all of its pages are still in drafts",
+  );
 })().catch((e) => {
   console.error("FAIL batch", e);
   process.exitCode = 1;

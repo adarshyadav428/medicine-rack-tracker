@@ -16,6 +16,7 @@ import {
   continuesInvoice,
   importBatch,
   readyToSave,
+  sourceFullyRetained,
 } from "./purchase-batch.js";
 const C = globalThis.PurchaseCore,
   $ = (id) => document.getElementById(id);
@@ -968,9 +969,7 @@ async function upload(
             (owner === retryDraft || !owner.sources[0].mixedPdfImport),
         );
       const previous = owners.filter((owner) => owner !== failedDraft);
-      const complete = previous.some((draft) =>
-        draft.sources.some((source) => source.hash === hash && source.complete),
-      );
+      const complete = sourceFullyRetained(previous, hash);
       if (complete) {
         if (entry) {
           entry.status = "duplicate";

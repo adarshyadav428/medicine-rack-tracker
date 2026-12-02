@@ -57,3 +57,21 @@ export function continuesInvoice(draft, page) {
   const carriedForward = /\btotal\s+b\s*[/i]?\s*f\b/i.test(page.ocrText || "");
   return Boolean(last.continued && (nextPage || carriedForward));
 }
+// A saved PDF only counts as already imported while every one of its pages is
+// still held by some draft. Deleting one invoice from a multi-invoice PDF leaves
+// the other drafts marked complete, so reselecting the file must read back the
+// missing pages instead of skipping it.
+export function sourceFullyRetained(drafts, hash) {
+  const sources = drafts.flatMap((draft) =>
+    draft.sources.filter((source) => source.hash === hash),
+  );
+  if (!sources.some((source) => source.complete)) return false;
+  const total = sources.find((source) => source.totalPages)?.totalPages;
+  if (!total) return true;
+  const kept = new Set(
+    drafts.flatMap((draft) =>
+      draft.pages.filter((p) => p.hash === hash).map((p) => p.filePage),
+    ),
+  );
+  return Array.from({ length: total }, (_, i) => i + 1).every((n) => kept.has(n));
+}

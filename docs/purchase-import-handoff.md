@@ -69,3 +69,7 @@ The Import results panel now starts with a one-line status. Green: every page re
 - Misread values such as the Qty examples above could be caught earlier by a plausibility rule (quantity with three decimals whose integer part is implausible against the Free column, for example); not implemented.
 - The Playwright browser test for the page-10 path needs the real PDF, which is not committed (private). Use the scratch recipe above with a local copy.
 - Production deploys come from merges of PRs from `codex/billing-integrity-fixes` into `main` (see #21, #22). The `.vercel/` link exists locally; nothing here deployed it.
+
+### Duplicate-file skip after deleting one invoice (PR 23 review)
+
+Deleting one invoice draft from a multi-invoice PDF left the other drafts' copy of that source marked `complete`, so reselecting the same PDF skipped the whole file and the deleted invoice could not come back. `sourceFullyRetained()` in `purchase-batch.js` now treats a file as already imported only while every page of it (`totalPages`) is still held by some draft. Otherwise the existing per-page resume path rereads just the missing pages and leaves the other invoices and their corrections alone. When `totalPages` is unknown (older drafts) it keeps the old behaviour. Covered in `tests/purchase-batch.test.js`.
