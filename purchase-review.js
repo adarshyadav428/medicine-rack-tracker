@@ -1,0 +1,303 @@
+// A reading can support a suggestion. Only the owner can verify a purchase.
+const CORE = globalThis.PurchaseCore;
+const VARIANTS = ["contrast", "tight"];
+const QUALITY_FLOOR = 80; // A triage heuristic, never an accuracy estimate.
+const MINIMUM_RETRY_QUALITY = 50;
+const ROW_FIELDS = CORE.fields.map(([key]) => key);
+const OPTIONAL = new Set(["gst", "discount"]);
+
+function wasEdited(row, key) {
+  return row.audit?.some((entry) => entry.field === key && entry.at);
+}
+
+function canonical(key, value) {
+  const text = String(value ?? "").trim();
+  if (key === "expiry") return CORE.expiry(text);
+  if (key === "line" || key === "qty") {
+    const n = CORE.number(text);
+    return n > 0 && (key !== "line" || Number.isInteger(n)) ? n : null;
+  }
+  if (["mrp", "net", "amount", "gst", "discount"].includes(key)) {
+    const n = CORE.number(text);
+    if (
+      n === null ||
+      (key === "mrp" && n === 0) ||
+      (OPTIONAL.has(key) && n > 100)
+    )
+      return null;
+    return n;
+  }
+  if (key === "batch")
+    return /^[A-Za-z0-9][A-Za-z0-9./_-]*$/.test(text) ? text : null;
+  return /[\p{L}\p{N}]/u.test(text) ? text.replace(/\s+/g, " ") : null;
+}
+
+function invoiceTotalsMismatch(draft) {
+  const expected = CORE.number(draft.expectedAmount);
+  const amounts = draft.pages.flatMap((page) =>
+    page.rows.map((row) => CORE.number(row.amount)),
+  );
+  return (
+    expected !== null &&
+    amounts.length > 0 &&
+    amounts.every((value) => value !== null) &&
+    Math.abs(amounts.reduce((a, b) => a + b, 0) - expected) > 0.021
+  );
+}
+
+function mappedFields(page) {
+  return new Set(page.layout?.columns?.map((column) => column.type));
+}
+
+export function fieldIssue(row, key, mapped, totalsMismatch = false) {
+  if (row.reviewed || row.cancelled || (key === "pack" && row.combinedPack))
+    return "";
+  if (key === "net" && row.netMode === "calculate")
+    return CORE.netRate(row) === null
+      ? "Confirm the inputs for the net-rate calculation."
+      : "";
+  if (OPTIONAL.has(key) && !mapped.has(key) && row.netMode !== "calculate")
+    return "";
+  if (key === "amount" && totalsMismatch)
+    return "Check the printed line amount against the invoice total.";
+  if (
+    ["net", "mrp"].includes(key) &&
+    CORE.netRate(row) > CORE.number(row.mrp) &&
+    CORE.number(row.mrp) > 0
+  )
+    return "Net rate exceeds MRP. Check both printed values and the pack unit.";
+  if (canonical(key, row[key]) === null) return "Missing or unclear value.";
+  if (wasEdited(row, key)) return "";
+  const current = canonical(key, row[key]);
+  const firstAlternative = canonical(key, row.alternatives?.[key]);
+  const recovered = row.recoveredFields?.includes(key);
+  const evidence = row.extraReadings?.[key] ?? [];
+  const disagrees = evidence.some((reading) => {
+    const value = canonical(key, reading.value);
+    return value !== null && value !== current;
+  });
+  if (
+    disagrees ||
+    (!recovered &&
+      firstAlternative !== current &&
+      row.alternatives?.[key] !== undefined)
+  )
+    return "The readings disagree. Compare them with the scan.";
+  if (!recovered && row.confidence?.[key] < QUALITY_FLOOR)
+    return "The first reading was unclear.";
+  return "";
+}
+
+export function reviewIssues(draft) {
+  const structure = [],
+    fields = [];
+  const pages = [...draft.pages].sort(
+    (a, b) => CORE.number(a.printedPage) - CORE.number(b.printedPage),
+  );
+  const mismatch = invoiceTotalsMismatch(draft);
+  if (
+    !draft.identityConfirmed ||
+    !draft.seller ||
+    !draft.invoice ||
+    !draft.date
+  )
+    structure.push({
+      key: "identityConfirmed",
+      reason: "Check supplier, invoice number and date.",
+    });
+  if (!draft.complete || pages.at(-1)?.continued)
+    structure.push({
+      key: "complete",
+      reason: "Confirm that all pages of this invoice are present.",
+    });
+  if (CORE.number(draft.expectedAmount) === null || mismatch)
+    structure.push({
+      key: "expectedAmount",
+      reason: mismatch
+        ? "Printed amounts do not match the entered total."
+        : "Enter the expected sum of printed line amounts.",
+    });
+  let serial = 1;
+  const continuousLines = pages.every((page) =>
+    page.rows.every((row) => CORE.number(row.line) === serial++),
+  );
+  for (const [index, page] of pages.entries()) {
+    const pageId = page.id;
+    if (CORE.number(page.printedPage) !== index + 1)
+      structure.push({
+        pageId,
+        key: "printedPage",
+        reason: "Check the printed page number and sequence.",
+      });
+    if (page.error || page.layout?.layoutIssue)
+      structure.push({
+        pageId,
+        key: "show-checks",
+        reason: page.error || page.layout.layoutIssue,
+      });
+    const pageRestarts = page.rows.every(
+      (row, i) => CORE.number(row.line) === i + 1,
+    );
+    if (
+      !page.countConfirmed ||
+      page.rows.length === 0 ||
+      CORE.number(page.expectedRows) !== page.rows.length ||
+      (!continuousLines && !pageRestarts)
+    )
+      structure.push({
+        pageId,
+        key: "expectedRows",
+        reason: "Check the item count, printed row numbers and cancellations.",
+      });
+    const mapped = mappedFields(page);
+    for (const row of page.rows) {
+      if (row.cancelled && !String(row.note ?? "").trim()) {
+        fields.push({
+          pageId,
+          rowId: row.id,
+          key: "note",
+          reason: "Record the reason for cancellation.",
+        });
+        continue;
+      }
+      for (const key of ROW_FIELDS) {
+        const reason = fieldIssue(row, key, mapped, mismatch);
+        if (reason) fields.push({ pageId, rowId: row.id, key, reason });
+      }
+    }
+  }
+  return [...structure, ...fields];
+}
+
+function candidates(draft, page) {
+  if (
+    page.error ||
+    page.layout?.layoutIssue ||
+    !page.layout?.columns ||
+    !page.image
+  )
+    return [];
+  const mapped = mappedFields(page);
+  const mismatch = invoiceTotalsMismatch(draft);
+  return page.rows
+    .flatMap((row) => {
+      if (
+        !Number.isFinite(row.y0) ||
+        !Number.isFinite(row.y1) ||
+        row.y1 <= row.y0
+      )
+        return [];
+      return ROW_FIELDS.filter(
+        (key) =>
+          mapped.has(key) &&
+          !wasEdited(row, key) &&
+          fieldIssue(row, key, mapped, mismatch) &&
+          !(key === "net" && row.netMode === "calculate") &&
+          (row.extraReadings?.[key]?.length ?? 0) < VARIANTS.length,
+      ).map((key) => ({ row, key }));
+    })
+    .sort(
+      (a, b) =>
+        Number(canonical(a.key, a.row[a.key]) !== null) -
+        Number(canonical(b.key, b.row[b.key]) !== null),
+    );
+}
+
+function respectsRow(row, key, value) {
+  const revised = { ...row, [key]: value };
+  const mrp = CORE.number(revised.mrp);
+  const priorMrp = CORE.number(row.mrp);
+  return (
+    mrp === null ||
+    CORE.netRate(revised) === null ||
+    CORE.netRate(revised) <= mrp ||
+    (priorMrp > 0 && CORE.netRate(row) > priorMrp)
+  );
+}
+
+function applyAgreement(draft, row, key, readings) {
+  const [first, second] = readings;
+  if (
+    !first ||
+    !second ||
+    row.reviewed ||
+    row.cancelled ||
+    wasEdited(row, key) ||
+    canonical(key, row[key]) !== null
+  )
+    return false;
+  const comparable = canonical(key, first.value);
+  if (
+    comparable === null ||
+    comparable !== canonical(key, second.value) ||
+    [first, second].some(
+      (reading) => reading.confidence < MINIMUM_RETRY_QUALITY,
+    ) ||
+    !respectsRow(row, key, first.value)
+  )
+    return false;
+  if (key === "amount") {
+    const expected = CORE.number(draft.expectedAmount);
+    const other = draft.pages.flatMap((page) =>
+      page.rows.filter((r) => r !== row).map((r) => CORE.number(r.amount)),
+    );
+    if (
+      expected !== null &&
+      other.every((n) => n !== null) &&
+      Math.abs(other.reduce((sum, n) => sum + n, 0) + comparable - expected) >
+        0.021
+    )
+      return false;
+  }
+  row[key] = first.value;
+  row.confidence ??= {};
+  row.confidence[key] = Math.min(first.confidence, second.confidence);
+  row.recoveredFields = [...new Set([...(row.recoveredFields ?? []), key])];
+  return true;
+}
+
+export async function reviewPageFields(
+  draft,
+  page,
+  { read, signal, budgetMs = 30000, onCell = () => {} },
+) {
+  const queue = candidates(draft, page);
+  if (!queue.length) return { recovered: 0, attempts: 0, limited: false };
+  const deadline = AbortSignal.timeout(budgetMs);
+  const pageSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let recovered = 0,
+    attempts = 0;
+  try {
+    for (const [index, { row, key }] of queue.entries()) {
+      pageSignal.throwIfAborted();
+      onCell(index + 1, queue.length);
+      const results = ((row.extraReadings ??= {})[key] ??= []);
+      for (const method of VARIANTS.slice(results.length)) {
+        pageSignal.throwIfAborted();
+        const { value, confidence } = await read(
+          page,
+          row,
+          key,
+          method,
+          pageSignal,
+        );
+        pageSignal.throwIfAborted();
+        results.push({
+          method,
+          value: String(value ?? "").trim(),
+          confidence: Number.isFinite(confidence) ? confidence : 0,
+        });
+        attempts++;
+      }
+      if (applyAgreement(draft, row, key, results)) recovered++;
+    }
+  } catch (error) {
+    if (!pageSignal.aborted) throw error;
+  }
+  return {
+    recovered,
+    attempts,
+    limited: deadline.aborted,
+    stopped: !!signal?.aborted,
+  };
+}

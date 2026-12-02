@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#0c7a73" />
+    <title>Purchase bills | Adarsh Medicals</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="purchase-import.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <a class="brand" href="index.html"
+        ><span class="cross" aria-hidden="true">+</span
+        ><span>Adarsh Medicals<small>Purchase desk</small></span></a
+      >
+      <nav aria-label="Main">
+        <a href="dashboard.html">Medicine database</a
+        ><a href="billing.html">Billing</a
+        ><a href="purchases.html" aria-current="page">Purchase bills</a>
+      </nav>
+      <span id="save-state" role="status">Stored on this browser</span>
+    </header>
+    <main>
+      <div class="titlebar">
+        <div>
+          <h1>Purchase bills</h1>
+          <p>Scan once. Check the entries. Keep the batch history.</p>
+        </div>
+        <div class="actions">
+          <button id="backup">Back up work</button
+          ><label class="button"
+            >Restore backup<input
+              id="restore"
+              type="file"
+              accept=".json"
+              hidden /></label
+          ><button id="export">Download Excel</button>
+        </div>
+      </div>
+      <div class="notice">
+        Quantity is what you received. Free is ignored. Your inventory, racks,
+        and selling prices stay separate from this purchase record.
+      </div>
+      <section class="intake" aria-label="Upload invoice">
+        <div>
+          <h2>Add a scanned invoice</h2>
+          <p>
+            Upload a PDF or select several together. The reader separates
+            invoices by supplier and bill number. Epson: colour, 300 dpi.
+          </p>
+          <small
+            >Reading happens on this computer. Internet is needed to load the
+            reader. No paid account is required.</small
+          >
+        </div>
+        <label
+          >Upload mode<select id="upload-mode">
+            <option value="separate">Detect separate invoices</option>
+            <option value="pages">Pages of one bill</option>
+          </select></label
+        ><label
+          >Supplier layout<select id="supplier-layout">
+            <option value="">Detect automatically</option>
+          </select></label
+        ><label class="button primary" id="upload-label"
+          >Choose scanned bills<input
+            id="upload"
+            type="file"
+            accept="application/pdf,image/jpeg,image/png"
+            multiple
+            hidden /></label
+        ><button id="cancel-read" hidden>Stop reading</button>
+      </section>
+      <div id="progress-wrap" hidden>
+        <progress id="progress" max="100" value="0"></progress
+        ><span id="progress-text" role="status" aria-live="polite"></span>
+      </div>
+      <p id="message" role="status" aria-live="polite"></p>
+      <section id="import-receipt" class="panel import-receipt" hidden aria-labelledby="import-receipt-title">
+        <h2 id="import-receipt-title">Import results</h2>
+        <p id="import-status" class="import-status" role="status"></p>
+        <p id="import-summary"></p>
+        <div class="actions">
+          <button id="retry-unread" type="button" hidden>Retry unread pages</button>
+          <span id="import-recheck-status"></span>
+        </div>
+        <details>
+          <summary>See each PDF page</summary>
+          <ul id="import-pages"></ul>
+        </details>
+      </section>
+      <div class="desk">
+        <aside class="invoice-rail">
+          <h2>Invoice drafts</h2>
+          <button id="check-drafts" type="button">Recheck extracted values</button>
+          <div id="invoice-list"></div>
+        </aside>
+        <section id="empty" class="empty">
+          <svg viewBox="0 0 180 140" aria-hidden="true">
+            <path
+              d="M45 10h70l22 22v100H45z"
+              fill="#fff"
+              stroke="#0c7a73"
+              stroke-width="3"
+            />
+            <path
+              d="M115 10v22h22M60 49h62M60 63h62M60 77h35M60 91h35"
+              fill="none"
+              stroke="#a4c9c6"
+              stroke-width="3"
+            />
+            <circle cx="123" cy="102" r="25" fill="#0c7a73" />
+            <path
+              d="m111 102 8 8 16-18"
+              fill="none"
+              stroke="#fff"
+              stroke-width="4"
+            />
+          </svg>
+          <h2>Your next bill starts here</h2>
+          <p>
+            Upload the scan above. The reader will prepare the rows; you check
+            them against the original before they become verified.
+          </p>
+          <p class="small">
+            Unclear values stay in Needs checking. Keep backups: browser storage
+            is not a permanent archive.
+          </p>
+        </section>
+        <div id="workspace" hidden>
+          <section class="invoice-meta">
+            <div class="section-heading">
+              <h2 id="invoice-title">Invoice details</h2>
+              <div class="actions">
+                <label class="button"
+                  >Add remaining pages<input
+                    id="append"
+                    type="file"
+                    accept="application/pdf,image/jpeg,image/png"
+                    multiple
+                    hidden /></label
+                ><button id="delete-invoice" class="danger">
+                  Delete draft
+                </button>
+              </div>
+            </div>
+            <div class="metadata-fields">
+              <label>Supplier<input id="seller" autocomplete="off" /></label
+              ><label
+                >Invoice number<input id="invoice" autocomplete="off" /></label
+              ><label>Invoice date<input id="date" type="date" /></label>
+            </div>
+            <label class="check"
+              ><input id="identityConfirmed" type="checkbox" />I checked the
+              supplier, invoice number and date on every page.</label
+            >
+          </section>
+          <section class="sheet-preview" aria-label="All invoice rows">
+            <div class="sheet-toolbar">
+              <div>
+                <h2>All items in this bill</h2>
+                <p class="small">
+                  Edit cells directly. Check each row against the scan, then
+                  tick Checked. Free is ignored.
+                </p>
+              </div>
+              <div class="actions">
+                <button id="show-checks">Page checks / scan</button
+                ><button id="add-grid-row">Add row</button>
+                <button id="detect-layout">Detect layout again</button>
+                <button id="retry-saved-scan" type="button" hidden>
+                  Retry saved scan
+                </button>
+              </div>
+            </div>
+            <div class="batch-review" aria-label="Batch review">
+              <label>Batch review<select id="review-issues"></select></label>
+              <button id="next-issue" type="button">Next issue</button>
+              <p id="review-status" role="status"></p>
+            </div>
+            <p
+              id="layout-status"
+              class="source-caption"
+              role="status"
+              hidden
+            ></p>
+            <div class="table-scroll">
+              <table id="purchase-grid">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="sheet-savebar">
+              <span id="grid-summary"></span>
+              <div class="actions">
+                <button id="copy-sheet">Copy table</button
+                ><button id="open-sheet">Open Google Sheet</button
+                ><button id="google-save" class="primary">
+                  Save bill to Google Sheets
+                </button>
+                <button id="google-save-all">Save all checked bills</button>
+              </div>
+            </div>
+            <p class="small" id="google-status" role="status"></p>
+            <button id="google-settings" class="text-button">
+              Google connection settings
+            </button>
+          </section>
+          <div class="review-split" id="detail-review" hidden>
+            <section class="source-pane">
+              <div class="section-heading">
+                <h2>Original scan</h2>
+                <select id="page-select" aria-label="Source page"></select>
+              </div>
+              <div class="source-tools">
+                <button id="zoom-out" aria-label="Zoom out">−</button
+                ><span id="zoom-label">100%</span
+                ><button id="zoom-in" aria-label="Zoom in">+</button
+                ><button id="rotate">Rotate page</button
+                ><button id="download-source">Save source</button>
+              </div>
+              <div id="scan-scroll">
+                <div id="scan-stage">
+                  <img id="scan-image" alt="Original invoice page" />
+                  <div id="row-highlight"></div>
+                </div>
+              </div>
+              <div class="source-caption" id="source-caption"></div>
+              <details><summary>Page text read from the scan</summary><pre id="page-ocr-text" class="source-caption" style="white-space: pre-wrap"></pre></details>
+              <details id="layout-panel">
+                <summary>Adjust reading area / columns</summary>
+                <p>
+                  Use this if rows or columns were missed. Positions are
+                  percentages of the upright scan. A layout can be reused for
+                  this supplier.
+                </p>
+                <div class="layout-bounds">
+                  <label
+                    >Left %<input
+                      id="layout-left"
+                      type="number"
+                      step="0.1" /></label
+                  ><label
+                    >Right %<input
+                      id="layout-right"
+                      type="number"
+                      step="0.1" /></label
+                  ><label
+                    >First row top %<input
+                      id="layout-top"
+                      type="number"
+                      step="0.1" /></label
+                  ><label
+                    >Last row bottom %<input
+                      id="layout-bottom"
+                      type="number"
+                      step="0.1"
+                  /></label>
+                </div>
+                <div id="column-map"></div>
+                <div class="actions">
+                  <button id="reread">Read this area again</button
+                  ><button id="save-layout">Remember supplier layout</button
+                  ><button id="load-layout">Use saved layout</button>
+                </div>
+                <p class="small">
+                  Reading again replaces this page’s extracted rows. Original
+                  scans are retained. Any prior review is cleared.
+                </p>
+              </details>
+            </section>
+            <section class="entries-pane">
+              <div class="section-heading">
+                <h2>Check the entries</h2>
+                <button id="add-row">Add missing row</button>
+              </div>
+              <div class="page-check">
+                <label
+                  >Printed page<input
+                    id="printedPage"
+                    type="number"
+                    min="1" /></label
+                ><label
+                  >Rows on this page<input
+                    id="expectedRows"
+                    type="number"
+                    min="0" /></label
+                ><label class="check"
+                  ><input id="continued" type="checkbox" />Page says
+                  “Continued”</label
+                ><label class="check wide"
+                  ><input id="countConfirmed" type="checkbox" />I checked the
+                  row count and cancellation marks against this page.</label
+                >
+              </div>
+              <div class="row-navigation">
+                <label>Entry<select id="row-select"></select></label
+                ><span id="review-count"></span
+                ><button id="next-unchecked">Next unchecked</button>
+              </div>
+              <div id="row-crop-wrap">
+                <canvas
+                  id="row-crop"
+                  aria-label="Selected row from original scan"
+                ></canvas>
+              </div>
+              <p id="review-readings" class="source-caption" hidden></p>
+              <form id="row-form">
+                <div id="row-fields" class="row-fields"></div>
+                <label
+                  >Net rate source<select id="netMode">
+                    <option value="printed">Printed net rate</option>
+                    <option value="calculate">
+                      Calculate (no printed net rate)
+                    </option>
+                  </select></label
+                >
+                <div id="calculation" hidden>
+                  <p>Line amount × (1 + GST%) × (1 − discount%) ÷ quantity</p>
+                  <label class="check"
+                    ><input id="baseConfirmed" type="checkbox" />This line
+                    amount is before GST and discount. Neither has already been
+                    applied.</label
+                  ><output id="calculated-net"></output>
+                </div>
+                <label class="check cancellation"
+                  ><input id="cancelled" type="checkbox" />Cancelled / not
+                  supplied — exclude from purchases</label
+                ><label
+                  >Notes / correction source<textarea
+                    id="note"
+                    rows="2"
+                    placeholder="For example: MRP checked on the pack; item cancelled by supplier"
+                  ></textarea>
+                </label>
+                <ul id="row-issues"></ul>
+                <div class="row-footer">
+                  <span id="row-status"></span
+                  ><button id="verify-row" class="primary" type="submit">
+                    Checked against scan · next
+                  </button>
+                </div>
+                <details>
+                  <summary>What the reader originally saw</summary>
+                  <pre id="raw-row"></pre>
+                  <div id="audit"></div>
+                  <button id="remove-row" type="button" class="danger">
+                    Remove false OCR row
+                  </button>
+                </details>
+              </form>
+            </section>
+          </div>
+          <section class="finish">
+            <h2>Finish this invoice</h2>
+            <div class="finish-fields">
+              <label class="check"
+                ><input id="complete" type="checkbox" />All pages, including the
+                final totals page, are here.</label
+              ><label
+                >Expected sum of printed line amounts (₹)<input
+                  id="expectedAmount"
+                  inputmode="decimal"
+                  placeholder="From the complete invoice"
+              /></label>
+              <p>
+                Extracted printed amounts: <strong id="amount-sum">—</strong
+                ><small
+                  >Includes cancelled lines to reconcile the printed bill. Use
+                  the sum before any invoice-level tax, discount or rounding; do
+                  not enter the grand total if it uses a different basis.</small
+                >
+              </p>
+            </div>
+            <ul id="invoice-issues"></ul>
+            <p id="export-summary"></p>
+          </section>
+        </div>
+      </div>
+    </main>
+    <footer>
+      Purchases are saved on this browser, not synced between devices. Download
+      a backup with the original scans. Verified means checked by you against
+      the source; OCR alone never verifies a row.
+    </footer>
+    <script src="purchase-core.js"></script>
+    <dialog id="google-dialog">
+      <form method="dialog">
+        <h2>Connect your purchase sheet once</h2>
+        <p>
+          Your new Google Sheet is ready. To let this app save future bills by
+          itself, connect a small script in your Google account once.
+        </p>
+        <ol>
+          <li>
+            <button id="copy-google-script" type="button">
+              Copy connection script</button
+            >, then open
+            <a
+              href="https://script.google.com/home/projects/create"
+              target="_blank"
+              rel="noopener"
+              >Google Apps Script</a
+            >
+            and replace the starter code.
+          </li>
+          <li>
+            Click <strong>Deploy → New deployment → Web app</strong>. Choose
+            <strong>Execute as: Me</strong>,
+            <strong>Who has access: Anyone</strong>. Authorize it in your Google
+            account. The script checks a private connection key before accepting
+            bills.
+          </li>
+          <li>
+            Paste the deployment’s Web app URL below and save the connection.
+          </li>
+        </ol>
+        <label
+          >Web app URL<input
+            id="google-endpoint"
+            type="url"
+            placeholder="https://script.google.com/macros/s/…/exec" /></label
+        ><label
+          >Connection key<input
+            id="google-key"
+            type="password"
+            autocomplete="off"
+        /></label>
+        <p class="small">
+          Keep the script, key and backups private. The script can write to this
+          purchase sheet only. It does not need a paid service or a Google Cloud
+          project.
+        </p>
+        <p id="connection-message" role="status"></p>
+        <div class="actions">
+          <button id="google-config-save" value="save" class="primary">
+            Save connection</button
+          ><button value="cancel">Close</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="purchase-import.js"></script>
+  </body>
+</html>
