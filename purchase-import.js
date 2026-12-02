@@ -10,7 +10,11 @@ import {
   validateLayout,
   createReviewReader,
 } from "./purchase-ocr.js";
-import { reviewIssues, reviewPageFields } from "./purchase-review.js";
+import {
+  applyNetRepairs,
+  reviewIssues,
+  reviewPageFields,
+} from "./purchase-review.js";
 import { SHEET_URL, connectionScript, saveGoogle } from "./purchase-google.js";
 import {
   continuesInvoice,
@@ -272,6 +276,8 @@ function renderIssueReadings() {
   panel.textContent = distinct.length
     ? `${label} readings: ${distinct.join(" / ")}`
     : `${label}: no clear reading.`;
+  if (key === "net" && r.netRepair)
+    panel.textContent += `. Printed text "${r.netRepair.from}" was restored to ${r.netRepair.to} because the row's own figures calculate to that.`;
   panel.hidden = false;
 }
 
@@ -287,6 +293,7 @@ async function recheckPages(jobs) {
       batchLabel = `Rechecking page ${index + 1} of ${jobs.length}: `;
       progress("Checking for doubtful values", 0);
       try {
+        recovered += applyNetRepairs(draft);
         const result = await reviewPageFields(draft, sourcePage, {
           read: createReviewReader(),
           signal: controller.signal,

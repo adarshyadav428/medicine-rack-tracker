@@ -49,7 +49,13 @@ function mappedFields(page) {
   return new Set(page.layout?.columns?.map((column) => column.type));
 }
 
-export function fieldIssue(row, key, mapped, totalsMismatch = false) {
+export function fieldIssue(
+  row,
+  key,
+  mapped,
+  totalsMismatch = false,
+  basis = null,
+) {
   if (row.reviewed || row.cancelled || (key === "pack" && row.combinedPack))
     return "";
   if (key === "net" && row.netMode === "calculate")
@@ -68,6 +74,13 @@ export function fieldIssue(row, key, mapped, totalsMismatch = false) {
     return "Net rate exceeds MRP. Check both printed values and the pack unit.";
   if (canonical(key, row[key]) === null) return "Missing or unclear value.";
   if (wasEdited(row, key)) return "";
+  if (key === "net") {
+    const check = CORE.netCheck(row, basis, mapped);
+    if (check.status === "disagree" && check.calculated === null)
+      return `Printed net ${check.printed} matches no standard GST rate for this row's quantity, amount and discount. One of them is misread; compare with the scan.`;
+    if (check.status === "disagree")
+      return `Printed net ${check.printed} but this row's quantity, amount${basis === "gross" ? ", discount and GST" : ""} calculate to ${check.calculated.toFixed(2)}. One of them is misread; compare with the scan.`;
+  }
   const current = canonical(key, row[key]);
   const firstAlternative = canonical(key, row.alternatives?.[key]);
   const recovered = row.recoveredFields?.includes(key);
@@ -88,6 +101,26 @@ export function fieldIssue(row, key, mapped, totalsMismatch = false) {
   return "";
 }
 
+// A printed Net rate that would not read as a number is restored only when the
+// restored value matches the arithmetic of the row's own figures. The original
+// text is kept so the owner can see what was changed.
+export function applyNetRepairs(draft) {
+  const basis = CORE.supplierBasis(draft.seller);
+  let repaired = 0;
+  for (const page of draft.pages)
+    for (const row of page.rows) {
+      if (row.reviewed || row.cancelled || wasEdited(row, "net")) continue;
+      const check = CORE.netCheck(row, basis, mappedFields(page));
+      if (check.status !== "repair") continue;
+      row.alternatives = { ...row.alternatives, net: row.net };
+      row.netRepair = { from: row.net, to: check.repaired.toFixed(2) };
+      row.net = check.repaired.toFixed(2);
+      row.recoveredFields = [...new Set([...(row.recoveredFields ?? []), "net"])];
+      repaired++;
+    }
+  return repaired;
+}
+
 export function reviewIssues(draft) {
   const structure = [],
     fields = [];
@@ -95,6 +128,7 @@ export function reviewIssues(draft) {
     (a, b) => CORE.number(a.printedPage) - CORE.number(b.printedPage),
   );
   const mismatch = invoiceTotalsMismatch(draft);
+  const basis = CORE.supplierBasis(draft.seller);
   if (
     !draft.identityConfirmed ||
     !draft.seller ||
@@ -161,7 +195,7 @@ export function reviewIssues(draft) {
         continue;
       }
       for (const key of ROW_FIELDS) {
-        const reason = fieldIssue(row, key, mapped, mismatch);
+        const reason = fieldIssue(row, key, mapped, mismatch, basis);
         if (reason) fields.push({ pageId, rowId: row.id, key, reason });
       }
     }
@@ -179,6 +213,7 @@ function candidates(draft, page) {
     return [];
   const mapped = mappedFields(page);
   const mismatch = invoiceTotalsMismatch(draft);
+  const basis = CORE.supplierBasis(draft.seller);
   return page.rows
     .flatMap((row) => {
       if (
@@ -191,7 +226,7 @@ function candidates(draft, page) {
         (key) =>
           mapped.has(key) &&
           !wasEdited(row, key) &&
-          fieldIssue(row, key, mapped, mismatch) &&
+          fieldIssue(row, key, mapped, mismatch, basis) &&
           !(key === "net" && row.netMode === "calculate") &&
           (row.extraReadings?.[key]?.length ?? 0) < VARIANTS.length,
       ).map((key) => ({ row, key }));

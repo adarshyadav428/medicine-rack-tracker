@@ -6,3 +6,6 @@
 node_modules/
 
 .vercel
+
+# Real supplier invoice data used for local scoring only. Never commit.
+private/
