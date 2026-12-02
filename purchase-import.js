@@ -919,6 +919,11 @@ function renderRow() {
       });
       r[key] = input.value;
       applyOwnerEdit(r, key);
+      // A recalculated net must show in the editor, not just in the saved row.
+      if (key !== "net") {
+        $("field-net").value = r.net ?? "";
+        $("netMode").value = r.netMode || "printed";
+      }
       touch(r);
       rowOptions();
     });
