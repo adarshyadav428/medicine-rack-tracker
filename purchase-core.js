@@ -62,6 +62,108 @@
       ) / 100
     );
   }
+  // What the printed Amount column already contains. Checked by hand against
+  // every row of the real bills: "gross" suppliers print Amount before discount
+  // and GST; "net" suppliers print it after both. A supplier we have not
+  // checked gets no arithmetic verdict rather than a guessed one.
+  function supplierBasis(seller) {
+    const name = String(seller || "");
+    if (/VIMAL\s+MEDICALS|GUDDU\s*MEDICALS|SHARMA\s+AGENCIES|AGRAWAL\s+MEDICAL/i.test(name))
+      return "gross";
+    if (/SHREE\s+HARI|HARIOM|PASHU\s+AUSHADHI|MILAN\s+DRUG/i.test(name))
+      return "net";
+    return null;
+  }
+  const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const NET_TOLERANCE = 0.02;
+  // Restores the decimal point in a printed rate that did not read as a number.
+  function repairedRate(text, calculated) {
+    const raw = String(text ?? "").trim();
+    if (!raw) return null;
+    const cleaned = raw.replace(/[^\d.]/g, "").replace(/^\.+|\.+$/g, "");
+    const digits = raw.replace(/\D/g, "");
+    const options = [
+      raw.replace(/[\s,]+/g, "."),
+      cleaned,
+      digits.length >= 3 ? `${digits.slice(0, -2)}.${digits.slice(-2)}` : "",
+    ];
+    for (const option of options) {
+      if (!/^\d+\.\d{1,2}$/.test(option)) continue;
+      if (Math.abs(Number(option) - calculated) <= NET_TOLERANCE)
+        return round2(Number(option));
+    }
+    return null;
+  }
+  // Net rate from the row's own Amount, Quantity, Discount and GST, so the
+  // printed Net rate is checked against arithmetic instead of trusted.
+  // agree/repair/disagree/missing carry a `calculated` value; unknown does not.
+  const GST_SLABS = [0, 5, 12, 18, 28];
+  function netCheck(row, basis, mapped = null) {
+    const none = { status: "unknown", printed: number(row.net), calculated: null };
+    if (!basis || row.netMode === "calculate") return none;
+    const amount = number(row.amount),
+      qty = number(row.qty);
+    if (amount === null || !(qty > 0)) return none;
+    let calculated = amount / qty;
+    if (basis === "gross") {
+      const gst = number(row.gst),
+        discount = number(row.discount);
+      if (discount === null || discount > 100) return none;
+      if (gst === null && mapped && !mapped.has("gst")) {
+        // GST is not a column we read (Guddu prints SGST and CGST). The printed
+        // net can still be checked: it must imply one standard GST slab.
+        const printed = number(row.net);
+        if (printed === null) return none;
+        const base = calculated * (1 - discount / 100);
+        const implied = GST_SLABS.filter(
+          (slab) => Math.abs(round2(base * (1 + slab / 100)) - printed) <= NET_TOLERANCE,
+        );
+        return implied.length === 1
+          ? { status: "plausible", printed, calculated: printed, impliedGst: implied[0] }
+          : { status: "disagree", printed, calculated: null };
+      }
+      if (gst === null || gst > 100) return none;
+      calculated *= (1 - discount / 100) * (1 + gst / 100);
+    }
+    calculated = round2(calculated);
+    const printed = number(row.net);
+    if (printed !== null && Math.abs(printed - calculated) <= NET_TOLERANCE)
+      return { status: "agree", printed, calculated };
+    if (!String(row.net ?? "").trim())
+      return { status: "missing", printed: null, calculated };
+    // A printed value with a decimal point that merely disagrees (41.59 for
+    // 43.59) is a misread digit: never rewritten. Text with no decimal point
+    // ("2481", "199 86") lost its point, and is restored only on a match.
+    const lostPoint = printed === null || !/[.]/.test(String(row.net));
+    const repaired = lostPoint ? repairedRate(row.net, calculated) : null;
+    return repaired === null
+      ? { status: "disagree", printed, calculated }
+      : { status: "repair", printed, calculated, repaired };
+  }
+  // The whole-number quantity that the printed net rate, amount (and discount
+  // and GST) jointly imply. Only offered for a quantity the OCR did not read
+  // as a clean whole number; a clean number that disagrees is left to the owner.
+  function impliedQuantity(row, basis) {
+    if (!basis || row.netMode === "calculate") return null;
+    const typed = number(row.qty);
+    if (typed !== null && Number.isInteger(typed) && typed > 0) return null;
+    const amount = number(row.amount),
+      net = number(row.net);
+    if (amount === null || !(net > 0) || !(amount > 0)) return null;
+    let factor = 1;
+    if (basis === "gross") {
+      const gst = number(row.gst),
+        discount = number(row.discount);
+      if (gst === null || discount === null || gst > 100 || discount > 100)
+        return null;
+      factor = (1 - discount / 100) * (1 + gst / 100);
+    }
+    const qty = Math.round((amount * factor) / net);
+    if (qty < 1 || qty > 10000) return null;
+    return Math.abs(round2((amount * factor) / qty) - net) <= NET_TOLERANCE
+      ? qty
+      : null;
+  }
   function rowIssues(row) {
     if (row.cancelled)
       return row.note?.trim() ? [] : ["Give the reason for cancellation."];
@@ -173,7 +275,10 @@
   }
   function invalidate(doc, row) {
     doc.updatedAt = new Date().toISOString();
-    if (row) row.reviewed = false;
+    if (row) {
+      row.reviewed = false;
+      delete row.autoChecked;
+    }
   }
   function exportTables(docs) {
     const columns = [
@@ -225,7 +330,9 @@
           const status = row.cancelled
             ? "Cancelled / not supplied"
             : ok
-              ? "Verified against source"
+              ? row.autoChecked
+                ? "Auto-checked by rules"
+                : "Verified against source"
               : "Needs checking";
           const cells = [
             doc.seller,
@@ -250,7 +357,9 @@
             row.gst,
             row.discount,
             status,
-            row.note || "",
+            [row.note, ok && row.autoChecked ? `Auto-checked: ${row.autoChecked.reasons.join("; ")}` : ""]
+              .filter(Boolean)
+              .join(" · "),
             row.raw || "",
             page.hash,
           ];
@@ -341,6 +450,9 @@
     number,
     expiry,
     netRate,
+    supplierBasis,
+    netCheck,
+    impliedQuantity,
     rowIssues,
     pageIssues,
     invoiceIssues,

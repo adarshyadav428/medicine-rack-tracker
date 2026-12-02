@@ -73,3 +73,49 @@ The Import results panel now starts with a one-line status. Green: every page re
 ### Duplicate-file skip after deleting one invoice (PR 23 review)
 
 Deleting one invoice draft from a multi-invoice PDF left the other drafts' copy of that source marked `complete`, so reselecting the same PDF skipped the whole file and the deleted invoice could not come back. `sourceFullyRetained()` in `purchase-batch.js` now treats a file as already imported only while every page of it (`totalPages`) is still held by some draft. Otherwise the existing per-page resume path rereads just the missing pages and leaves the other invoices and their corrections alone. When `totalPages` is unknown (older drafts) it keeps the old behaviour. Covered in `tests/purchase-batch.test.js`.
+
+## 2 December 2026 (evening) — accuracy work: Name, MRP, Net rate
+
+The owner asked for maximum correctness on **name, MRP and net rate** (net rate most important). Decisions: local checks first (no paid AI vision), read-only use of the shop inventory, auto-tick only rows that fully pass, and Claude transcribes the ground truth for the owner to spot-check about 20 rows.
+
+### Ground truth and scorecard
+
+- `private/truth/page01..14.json` (git-ignored, never commit): all 132 rows transcribed from the rendered scans, with `meta.basis` per supplier. Every row was checked against the supplier's arithmetic: 0 mismatches. It is a careful reading, **not a human audit**; the owner has not yet spot-checked it.
+- `scripts/score-purchases.cjs` (`run`, `score`, `names`, `autotick`) measures against it. See `docs/purchase-desk.md` > Measuring accuracy.
+
+### Supplier arithmetic (verified on all 132 rows)
+
+| Basis | Suppliers | Formula |
+| --- | --- | --- |
+| gross (Amount before discount and GST) | Vimal, Guddu, Sharma, Agrawal | `net = amount/qty x (1-dis%) x (1+gst%)` |
+| net (Amount after both) | Shree Hari, Hariom, Pashu, Milan | `net = amount/qty` |
+
+Free schemes are already baked into Amount, so the formulas hold on scheme rows. Guddu prints SGST and CGST in columns the reader ignores (`gst` is unmapped), so for Guddu the net can only be shown to imply one standard GST slab (`plausible`); that is not enough to auto-check. Mapping those two columns would unlock Guddu.
+
+### Baseline (reader alone, 132 of 132 rows, before these changes)
+
+Exact match: name 72.7% (36 wrong, mostly trailing junk such as `TACRONOL OINTMENT er`), MRP 96.9% (4 wrong), **net 95.9% (4 wrong: `41.59` for 43.59, `199 86`, `2481`, `85.77` for 55.77)**, quantity 65.2% (39 wrong, mostly `2.000` read as `2000`, `2909`, `4.002`), amount 96.2%.
+
+### What was built
+
+- `netCheck` / `supplierBasis` (`purchase-core.js`): status `agree`, `repair`, `disagree`, `missing`, `plausible`, `unknown`. A lost decimal (`2481`, `199 86`) is restored only when the arithmetic confirms it. A clean-looking wrong value is flagged with both numbers and never overwritten.
+- `impliedQuantity`: restores a quantity the OCR could not read as a whole number when net and amount imply exactly one whole number. A clean whole number that conflicts is flagged.
+- `purchase-names.js`: exact normalised match is `known`; a similar name is only a suggestion (bigram or edit-distance score of at least 0.8), with `strengthDiffers` when the digits differ. MRP is `known-match`, `differs-from-known` or `unknown`.
+- `purchase-inventory.js`: one read-only `GET /api/medicines` per page load (names and MRPs only). 401, 404, offline or a bad body all mean unavailable and silent. The desk never writes to inventory.
+- `autoCheck` / `rowFacts` (`purchase-review.js`): auto-tick conditions; `core` means name, MRP and net are independently confirmed. Learning only from rows the owner ticks.
+- UI: rule lines under the row form (green when confirmed, amber with a Use button when not), **Auto-check rows that pass**, **Undo auto-checks**, a status line, and provenance in the export (`Auto-checked by rules`, reasons in Notes).
+
+### Measured on the real PDF (see numbers below, produced by the scorecard)
+
+Fresh in-app run (132 of 132 rows, desk repairs applied): name 72.7% (unchanged; the stock list fixes these, not the reader), MRP 96.9%, **net 97.5% (2 wrong, both flagged `disagree` with a Use button, none accepted)**, quantity **84.1%** (was 65.2%), amount 96.2%.
+
+Net cross-check on the 122 rows that print a net: `agree` 86 (all right), `disagree` 12 (2 truly wrong, 10 where a misread quantity or amount made a right net look wrong), `plausible` 8 (Guddu), `unknown` 15. **Zero rows where the check agreed with a wrong net.** Restored by arithmetic: 27 values.
+
+Best case simulation (stock list holds every name and MRP): 61 of 130 rows have name, MRP and net independently confirmed and **0 of them have a wrong name, MRP, net, quantity or amount**; 3 rows are fully auto-checked (the rest are held back by batch and expiry reads). Per supplier core rows: Vimal 46/62, Milan 13/28, Shree Hari 1/7, Hariom 1/4, Guddu 0/20 (GST not read), Pashu and Sharma 0 (no printed net), Agrawal 0/1.
+
+### Findings the next session should know
+
+- **Batch and expiry are the weak spot and have no arithmetic anchor.** In the real run 78 of 132 batch cells and 36 expiry cells had OCR confidence below 80, 41 expiries were unusable (`229`, `428`, `827`), and 6 batches were empty. So in the best case (stock list already contains every name) only a handful of rows can be fully auto-checked, but roughly 60 rows have name, MRP and net confirmed independently ("core") and then only need batch and expiry looked at. Improving batch/expiry reading (separate crop, larger scale, digits-only whitelist for expiry) is the next accuracy lever.
+- Whether the owner's stock list spells names like the suppliers is unmeasured; the scorecard assumes the best case. The memory of ticked rows helps over time.
+- Not done: read Guddu SGST/CGST; the unit-mismatch row (Vimal p6 r28); Shree Hari invoice number; the owner's "other concerns" and "uploading and verifying thing" from the first message are still unexplained.
+- Line endings: the repo is CRLF; the Edit tool may write LF, so run `sed -i 's/$//; s/$//'` on edited tracked files and check `git diff --stat` stays small.

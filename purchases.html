@@ -198,7 +198,9 @@
             <div class="sheet-savebar">
               <span id="grid-summary"></span>
               <div class="actions">
-                <button id="copy-sheet">Copy table</button
+                <button id="auto-check">Auto-check rows that pass</button
+                ><button id="undo-auto-check" hidden>Undo auto-checks</button
+                ><button id="copy-sheet">Copy table</button
                 ><button id="open-sheet">Open Google Sheet</button
                 ><button id="google-save" class="primary">
                   Save bill to Google Sheets
@@ -206,6 +208,7 @@
                 <button id="google-save-all">Save all checked bills</button>
               </div>
             </div>
+            <p class="small" id="auto-check-status" role="status"></p>
             <p class="small" id="google-status" role="status"></p>
             <button id="google-settings" class="text-button">
               Google connection settings
@@ -338,6 +341,7 @@
                     placeholder="For example: MRP checked on the pack; item cancelled by supplier"
                   ></textarea>
                 </label>
+                <ul id="row-rules" class="row-rules"></ul>
                 <ul id="row-issues"></ul>
                 <div class="row-footer">
                   <span id="row-status"></span
@@ -389,6 +393,7 @@
       the source; OCR alone never verifies a row.
     </footer>
     <script src="purchase-core.js"></script>
+    <script src="purchase-names.js"></script>
     <dialog id="google-dialog">
       <form method="dialog">
         <h2>Connect your purchase sheet once</h2>

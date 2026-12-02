@@ -161,3 +161,86 @@ test("mixed PDF supplier headers preserve invoice series and carry-forward marke
   assert.equal(milan.invoice, "MDH38126");
   assert.ok(milan.continued);
 });
+test("supplier basis is bound per supplier and unknown suppliers get no verdict", () => {
+  assert.equal(C.supplierBasis("VIMAL MEDICALS"), "gross");
+  assert.equal(C.supplierBasis("GUDDU MEDICALS"), "gross");
+  assert.equal(C.supplierBasis("HARIOM PHARMA"), "net");
+  assert.equal(C.supplierBasis("SHREE HARI TRADING COMPANY"), "net");
+  assert.equal(C.supplierBasis("PASHU AUSHADHI KENDRA"), "net");
+  assert.equal(C.supplierBasis("Example supplier"), null);
+  assert.equal(C.netCheck({ net: "39.90", amount: "400", qty: "10", gst: "5", discount: "5" }, null).status, "unknown");
+});
+test("netCheck on a gross-basis supplier compares the printed net with amount, discount and GST", () => {
+  const row = (net) => ({ net, amount: "400", qty: "10", gst: "5", discount: "5" });
+  const agree = C.netCheck(row("39.90"), "gross");
+  assert.equal(agree.status, "agree");
+  assert.equal(agree.calculated, 39.9);
+  // A clean-looking but wrong printed value is never accepted or overwritten.
+  const wrong = C.netCheck(row("37.90"), "gross");
+  assert.equal(wrong.status, "disagree");
+  assert.equal(wrong.printed, 37.9);
+  assert.equal(wrong.calculated, 39.9);
+  assert.equal(C.netCheck(row("39.91"), "gross").status, "agree");
+  assert.equal(C.netCheck(row("39.95"), "gross").status, "disagree");
+  // Discount or GST unreadable: no verdict rather than a guess.
+  assert.equal(C.netCheck({ ...row("39.90"), discount: "" }, "gross").status, "unknown");
+  assert.equal(C.netCheck({ ...row("39.90"), qty: "0" }, "gross").status, "unknown");
+});
+test("netCheck restores a lost decimal only when the arithmetic confirms it", () => {
+  const row = (net) => ({ net, amount: "400", qty: "10", gst: "5", discount: "5" });
+  assert.deepEqual(
+    [C.netCheck(row("3990"), "gross").status, C.netCheck(row("3990"), "gross").repaired],
+    ["repair", 39.9],
+  );
+  assert.equal(C.netCheck(row("39 90"), "gross").repaired, 39.9);
+  assert.equal(C.netCheck(row("39.9.”"), "gross").repaired, 39.9);
+  // Unreadable text that does not match the arithmetic stays a disagreement.
+  assert.equal(C.netCheck(row("2481"), "gross").status, "disagree");
+  assert.equal(C.netCheck(row(""), "gross").status, "missing");
+});
+test("netCheck on a net-basis supplier uses amount divided by quantity", () => {
+  const row = { net: "33", amount: "132", qty: "4", gst: "5", discount: "4.76" };
+  assert.equal(C.netCheck(row, "net").status, "agree");
+  assert.equal(C.netCheck({ ...row, net: "32.40" }, "net").status, "disagree");
+  // Discount and GST are irrelevant here, so they may be absent.
+  assert.equal(C.netCheck({ net: "33", amount: "132", qty: "4" }, "net").status, "agree");
+  // A scheme baked into the amount still divides by the billed quantity.
+  assert.equal(C.netCheck({ net: "100.28", amount: "200.56", qty: "2" }, "net").status, "agree");
+});
+test("netCheck without a GST column only accepts a net that implies a standard GST slab", () => {
+  const unmapped = new Set(["net", "amount", "discount", "qty"]);
+  const row = (net) => ({ net, amount: "400", qty: "10", discount: "5" });
+  const ok = C.netCheck(row("39.90"), "gross", unmapped);
+  assert.equal(ok.status, "plausible");
+  assert.equal(ok.impliedGst, 5);
+  assert.equal(C.netCheck(row("44.84"), "gross", unmapped).impliedGst, 18);
+  assert.equal(C.netCheck(row("41.59"), "gross", unmapped).status, "disagree");
+  assert.equal(C.netCheck(row("39.90"), "gross", new Set(["gst"])).status, "unknown");
+  assert.equal(C.netCheck(row("2481"), "gross", unmapped).status, "disagree");
+});
+test("an auto-checked row says so in the export and loses the mark when edited", () => {
+  const d = fixture();
+  const r = d.pages[0].rows[0];
+  r.reviewed = true;
+  r.autoChecked = { at: "2026-12-02T00:00:00.000Z", reasons: ["Net matches arithmetic"] };
+  const verified = C.exportTables([d])["Verified purchases"];
+  assert.equal(verified.length, 2, "row must be in Verified purchases");
+  const header = verified[0];
+  assert.equal(verified[1][header.indexOf("Status")], "Auto-checked by rules");
+  assert.match(verified[1][header.indexOf("Notes")], /Auto-checked: Net matches arithmetic/);
+  C.invalidate(d, r);
+  assert.equal(r.reviewed, false);
+  assert.equal("autoChecked" in r, false);
+});
+test("impliedQuantity only fills a quantity the OCR could not read as a whole number", () => {
+  const row = (qty) => ({ qty, net: "39.90", amount: "400", gst: "5", discount: "5" });
+  assert.equal(C.impliedQuantity(row("2.000"), "gross"), null, "clean whole number is never overridden");
+  assert.equal(C.impliedQuantity(row("2909"), "gross"), null);
+  assert.equal(C.impliedQuantity(row("or;"), "gross"), 10);
+  assert.equal(C.impliedQuantity(row(""), "gross"), 10);
+  assert.equal(C.impliedQuantity(row("10.002"), "gross"), 10);
+  assert.equal(C.impliedQuantity({ ...row("x"), net: "39.00" }, "gross"), null, "must match the arithmetic");
+  assert.equal(C.impliedQuantity({ ...row("x"), gst: "" }, "gross"), null);
+  assert.equal(C.impliedQuantity(row("x"), null), null);
+  assert.equal(C.impliedQuantity({ qty: "?", net: "33", amount: "132" }, "net"), 4);
+});

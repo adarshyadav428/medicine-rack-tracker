@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const C = require("../purchase-core");
 globalThis.PurchaseCore = C;
+const N = require("../purchase-names");
+globalThis.PurchaseNames = N;
 
 function fixture(changes = {}) {
   const row = {
@@ -172,6 +174,113 @@ async function main() {
   console.log(
     "PASS structure issues precede cell issues and uncertain layouts skip cell retries",
   );
+
+  const { applyNetRepairs } = await import(
+    `data:text/javascript,${encodeURIComponent(source)}`
+  );
+  const gross = (net, seller = "VIMAL MEDICALS") => {
+    const made = fixture({ net, qty: "10", amount: "400", mrp: "150", gst: "5", discount: "5" });
+    made.draft.seller = seller;
+    made.draft.expectedAmount = "400";
+    return made;
+  };
+  const netFlag = (made) =>
+    reviewIssues(made.draft).find((issue) => issue.key === "net");
+  assert.equal(netFlag(gross("39.90")), undefined);
+  // A clean-looking misread is flagged with both numbers, never overwritten.
+  const misread = gross("37.90");
+  assert.match(netFlag(misread).reason, /37\.9.*39\.90/);
+  assert.equal(applyNetRepairs(misread.draft), 0);
+  assert.equal(misread.row.net, "37.90");
+  // An unknown supplier gets no arithmetic verdict.
+  assert.equal(netFlag(gross("37.90", "Example")), undefined);
+  // A lost decimal is restored only because the arithmetic confirms it.
+  const lost = gross("3990");
+  assert.equal(applyNetRepairs(lost.draft), 1);
+  assert.equal(lost.row.net, "39.90");
+  assert.equal(lost.row.alternatives.net, "3990");
+  assert.deepEqual(lost.row.netRepair, { from: "3990", to: "39.90" });
+  assert.equal(netFlag(lost), undefined);
+  const unmatched = gross("2481");
+  unmatched.row.mrp = "5000";
+  assert.equal(applyNetRepairs(unmatched.draft), 0);
+  assert.match(netFlag(unmatched).reason, /calculate to 39\.90/);
+  // An owner's edit or tick is never second-guessed.
+  const owned = gross("3990");
+  owned.row.reviewed = true;
+  assert.equal(applyNetRepairs(owned.draft), 0);
+  console.log("PASS net rate is checked against the row's own arithmetic");
+
+  const { autoCheck } = await import(
+    `data:text/javascript,${encodeURIComponent(source)}`
+  );
+  const knowledge = (name = "Example 10 mg", mrps = [150]) => ({
+    index: N.buildIndex([{ name, mrps }]),
+    aliases: {},
+  });
+  const passing = (changes = {}) => {
+    const made = gross("39.90");
+    Object.assign(made.row, changes);
+    return made;
+  };
+  const verdict = (made, k = knowledge()) =>
+    autoCheck(made.draft, made.page, made.row, k);
+  let tick = verdict(passing());
+  assert.equal(tick.ok, true, tick.blockers.join(" | "));
+  assert.match(tick.reasons.join(" "), /Net 39\.90 matches amount ÷ qty × discount × GST/);
+  // Each missing proof blocks the tick on its own.
+  const blocked = (made, k, pattern) => {
+    const result = verdict(made, k);
+    assert.equal(result.ok, false);
+    assert.match(result.blockers.join(" | "), pattern);
+  };
+  const unconfirmed = passing();
+  unconfirmed.page.countConfirmed = false;
+  blocked(unconfirmed, undefined, /row count/);
+  blocked(passing({ net: "37.90" }), undefined, /misread|not confirmed/);
+  blocked(passing({ net: "39.90", amount: "401" }), undefined, /not confirmed by the row's own arithmetic/);
+  blocked(passing(), knowledge("Example 10 mgg"), /Name looks like "Example 10 mgg"/);
+  blocked(passing(), knowledge("Something else"), /not in your stock list/);
+  blocked(passing(), knowledge("Example 10 mg", [140]), /MRP differs from the known 140/);
+  blocked(passing(), knowledge("Example 10 mg", []), /nothing known to check/);
+  blocked(passing({ confidence: { batch: 40 } }), undefined, /Batch/);
+  blocked(passing({ expiry: "" }), undefined, /Expiry/);
+  blocked(passing({ cancelled: true, note: "x" }), undefined, /Cancelled/);
+  blocked(passing({ netMode: "calculate" }), undefined, /calculated/);
+  const unmappedGst = passing();
+  unmappedGst.page.layout.columns = unmappedGst.page.layout.columns.filter((c) => c.type !== "gst");
+  unmappedGst.row.gst = "";
+  blocked(unmappedGst, undefined, /GST is not read/);
+  blocked(passing({ seller: "x" }), { index: null }, /not in your stock list/);
+  const unknownSupplier = passing();
+  unknownSupplier.draft.seller = "Example";
+  blocked(unknownSupplier, undefined, /not confirmed by the row's own arithmetic/);
+  const done = passing();
+  done.row.reviewed = true;
+  assert.equal(verdict(done).done, true);
+  console.log("PASS auto-check needs arithmetic, a known name, a known MRP and a confirmed page");
+
+  const { applyQtyRepairs } = await import(
+    `data:text/javascript,${encodeURIComponent(source)}`
+  );
+  const garbled = gross("39.90");
+  garbled.row.qty = "or;";
+  assert.equal(applyQtyRepairs(garbled.draft), 1);
+  assert.equal(garbled.row.qty, "10");
+  assert.deepEqual(garbled.row.qtyRepair, { from: "or;", to: "10" });
+  assert.equal(garbled.row.alternatives.qty, "or;");
+  assert.equal(netFlag(garbled), undefined);
+  // A fractional quantity is never auto-checked even though the net agrees within tolerance.
+  const fractional = passing({ qty: "10.002" });
+  assert.equal(verdict(fractional).core, false);
+  assert.match(verdict(fractional).blockers.join(" "), /whole number/);
+  // A clean quantity that conflicts with the net is flagged, not overwritten.
+  const conflict = gross("39.90");
+  conflict.row.qty = "11";
+  assert.equal(applyQtyRepairs(conflict.draft), 0);
+  assert.equal(conflict.row.qty, "11");
+  assert.ok(netFlag(conflict));
+  console.log("PASS quantity is restored from the net rate and amount only when unreadable");
 }
 main().catch((error) => {
   console.error("FAIL local purchase recheck", error);
