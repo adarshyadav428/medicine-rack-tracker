@@ -116,7 +116,7 @@ async function main() {
   });
   assert.equal(row.amount, "");
   console.log(
-    "PASS agreeing OCR cannot add an amount that conflicts with the entered total",
+    "PASS a blank line amount is neither flagged nor reread (no invoice total is used)",
   );
 
   ({ draft, page, row } = fixture({ expiry: "", batch: "" }));
@@ -281,6 +281,35 @@ async function main() {
   assert.equal(conflict.row.qty, "11");
   assert.ok(netFlag(conflict));
   console.log("PASS quantity is restored from the net rate and amount only when unreadable");
+
+  const { applyDerivedNets, prefillRowCounts } = await import(
+    `data:text/javascript,${encodeURIComponent(source)}`
+  );
+  const pashu = gross("");
+  pashu.draft.seller = "PASHU AUSHADHI KENDRA";
+  Object.assign(pashu.row, { netMode: "calculate", net: "", amount: "200.56", qty: "2" });
+  assert.equal(applyDerivedNets(pashu.draft), 1);
+  assert.equal(pashu.row.net, "100.28");
+  assert.equal(pashu.row.netMode, "printed");
+  assert.deepEqual(pashu.row.netDerived, { basis: "net" });
+  assert.equal(verdict(pashu).ok, false);
+  assert.match(verdict(pashu).blockers.join(" "), /calculated from this row's own amount/);
+  const unknownSeller = gross("");
+  unknownSeller.draft.seller = "Example";
+  Object.assign(unknownSeller.row, { netMode: "calculate", net: "" });
+  assert.equal(applyDerivedNets(unknownSeller.draft), 0);
+  const typed = gross("");
+  typed.draft.seller = "PASHU AUSHADHI KENDRA";
+  Object.assign(typed.row, { netMode: "calculate", net: "7" });
+  assert.equal(applyDerivedNets(typed.draft), 0, "a net someone typed is never replaced");
+  const counted = gross("39.90");
+  counted.page.expectedRows = "";
+  assert.equal(prefillRowCounts(counted.draft), 1);
+  assert.equal(counted.page.expectedRows, "1");
+  counted.page.expectedRows = "";
+  counted.row.line = "4";
+  assert.equal(prefillRowCounts(counted.draft), 0);
+  console.log("PASS a net is calculated only where none is printed, and row counts are pre-filled from printed row numbers");
 }
 main().catch((error) => {
   console.error("FAIL local purchase recheck", error);

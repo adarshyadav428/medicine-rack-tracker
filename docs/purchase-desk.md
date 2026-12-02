@@ -31,10 +31,18 @@ The script retains other invoices and replaces only the current invoice's record
 3. Check supplier, invoice number and date. For each page, enter its printed row count and confirm the cancellation marks. Select each row, compare with the original scan, correct any errors, then choose **Checked against scan · next**. There is no bulk “trust OCR” button. Amber underlines indicate low reading confidence or differing readings, not a calibrated probability of error.
 4. Use **Cancelled / not supplied** and a reason for cancelled lines. They stay in the invoice record and printed-amount reconciliation but never enter received purchases. Quantity is the final quantity received. **Free is not extracted or used.**
 5. Keep the printed net rate. Only when absent, choose Calculate and explicitly confirm that the line amount is before GST and discount. Calculation: amount × (1 + GST/100) × (1 − discount/100) ÷ quantity. Do not apply this to a line amount already discounted or taxed.
-6. Add missing pages with **Add remaining pages**. Confirm completeness and enter the expected sum of printed line amounts, including cancellations. This is not necessarily the grand total: invoice-level tax, discount and rounding may use a different basis. A mismatch keeps all items out of Verified purchases.
+6. Add missing pages with **Add remaining pages**. Confirm that all pages are present. No invoice total is asked for: the line amount is only used to check each row's net rate.
 7. Download the spreadsheet. It contains **Verified purchases**, **Needs checking**, and **Invoice record**. It opens in Excel or Google Sheets. It is **not** an inventory replacement file.
 
 Missing expiry, batch, rate, medicine, pack or quantity remains unresolved. Month/year expiry is kept as month precision, not an invented day. Batch characters and decimal points are not repaired by guessing. A valid-looking but incorrect OCR result is still possible: every row must be checked.
+
+## Progress bar
+
+One bar at the top covers the whole job. The first half is the desk's work (reading the pages, then rechecking and refining doubtful values, with the current page and cell shown); the second half is yours (rows checked, including those ticked by rules). It reaches 100% only when every row is checked. A step that was stopped or interrupted says so instead of looking finished.
+
+## Net rate you type
+
+The Net rate cell can always be typed. If a supplier prints no net rate (Pashu, Sharma), the desk calculates one from the row's own figures where it safely can (Pashu: amount ÷ quantity; Sharma needs GST read) and labels it **calculated**: it checks nothing, so it is never auto-checked and the export says "Calculated from amount and quantity". Typing a value replaces it and is recorded as **entered by owner**; it is then checked against the row's arithmetic like a printed one. Changing the quantity, amount, discount or GST of a calculated row recalculates it.
 
 ## Checks the desk makes for you
 

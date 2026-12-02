@@ -60,7 +60,6 @@ async function seed(page) {
           date: "2026-11-12",
           complete: true,
           identityConfirmed: true,
-          expectedAmount: "1200",
           sources: [],
           pages: [
             {
@@ -78,7 +77,7 @@ async function seed(page) {
               rows: [
                 row(1),
                 row(2, { net: "37.90" }),
-                row(3, { medicine: "Unstocked thing 3" }),
+                row(3, { medicine: "Unstocked thing 3", netMode: "calculate", net: "" }),
               ],
               layout: {
                 left: 0, right: 100, top: 10, bottom: 90,
@@ -159,6 +158,7 @@ async function session(browser, stockStatus) {
     assert.match(await page.locator("#row-rules").textContent(), /Auto-checked:.*not independently verified/);
     // A misread net is offered a correction, never applied silently.
     await page.locator("#row-select").selectOption("1");
+    assert.equal(await page.locator("#expectedAmount").count(), 0, "no invoice total is asked for");
     assert.equal(await page.locator("#field-net").inputValue(), "37.90");
     await page.locator("#row-rules button", { hasText: "Use 39.90" }).click();
     assert.equal(await page.locator("#field-net").inputValue(), "39.90");
@@ -167,6 +167,17 @@ async function session(browser, stockStatus) {
     // An unstocked name stays with the owner.
     await page.locator("#row-select").selectOption("2");
     assert.match(await page.locator("#row-rules").textContent(), /not in your stock list/);
+    // A row waiting for a calculation can always be given a net rate by typing.
+    const netCell = page.locator('#purchase-grid input[data-key="net"]').nth(2);
+    assert.equal(await netCell.isEditable(), true);
+    await netCell.fill("12.50");
+    await netCell.press("Tab");
+    assert.match(await page.locator("#row-rules").textContent(), /Net rate entered by you/);
+    assert.equal(await page.locator("#field-net").isEnabled(), true);
+    // One bar covers the whole job: the machine's half is done, yours is 2 of 3 rows.
+    assert.equal(await page.locator("#journey").isVisible(), true);
+    assert.match(await page.locator("#journey-steps").textContent(), /Your checks.*2 of 3 rows checked/);
+    assert.equal(await page.locator("#journey-bar").evaluate((el) => el.value), 83);
     // Editing an auto-checked row withdraws the tick.
     await page.locator('#purchase-grid input[data-key="batch"]').first().fill("TEST-B9");
     await page.locator('#purchase-grid input[data-key="batch"]').first().press("Tab");

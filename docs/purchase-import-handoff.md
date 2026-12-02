@@ -119,3 +119,11 @@ Best case simulation (stock list holds every name and MRP): 61 of 130 rows have 
 - Whether the owner's stock list spells names like the suppliers is unmeasured; the scorecard assumes the best case. The memory of ticked rows helps over time.
 - Not done: read Guddu SGST/CGST; the unit-mismatch row (Vimal p6 r28); Shree Hari invoice number; the owner's "other concerns" and "uploading and verifying thing" from the first message are still unexplained.
 - Line endings: the repo is CRLF; the Edit tool may write LF, so run `sed -i 's/$//; s/$//'` on edited tracked files and check `git diff --stat` stays small.
+
+## 2 December 2026 (night) — progress bar, typable net rate, no invoice total
+
+- **Overall progress bar** (`#journey` in `purchases.html`, `journeyFacts`/`renderJourney` in `purchase-import.js`): 50% is the machine (reading pages 60%, rechecking and refining 40%), 50% is the owner's checks (rows reviewed or cancelled / all rows). It only moves forward during a run (`journey.high`) and reaches 100% only when every row is checked. Real-PDF run: 0 to 30% reading, 30 to 50% rechecking (about 5 min total), then "Ready for your checks 50%".
+- **Net rate is always typable.** Typing sets `row.netEntered` and the arithmetic check then runs on the typed value; the read-only state in calculate mode is gone. Suppliers that print no net rate (Pashu, Sharma) get a **calculated** net: `purchase-core.js` `derivedNet` (needs amount, whole-number qty, and for gross suppliers GST and discount; refused when it would exceed the MRP, e.g. a lost-decimal amount). Such a row is marked `row.netDerived`, shown as "calculated", and can never be auto-checked because the net cannot confirm itself (circularity rule in `netCheck`). Real run: 5 Pashu nets calculated; Sharma and some Pashu rows stay blank for the owner to type.
+- **Invoice total removed.** The "Expected sum of printed line amounts" field and its checks are gone. The per-row amount stays (the net arithmetic needs it), but a missing amount no longer blocks a row.
+- **Row counts pre-filled** (`prefillRowCounts`) when printed row numbers run 1..n; the owner still confirms them against crossed-out lines.
+- Open: Sharma GST is unmapped so its net cannot be calculated; Guddu SGST/CGST still unread; batch and expiry accuracy has no ground truth.

@@ -114,10 +114,29 @@ test("continuation and missing page/row checks block entire invoice", () => {
     assert.ok(C.invoiceIssues(d).length);
   }
 });
-test("printed reconciliation detects wrong decimal and includes cancelled lines", () => {
+test("no invoice total is asked for and a missing line amount does not block a row", () => {
   let d = fixture();
-  d.pages[0].rows[0].amount = "20000";
-  assert.ok(C.invoiceIssues(d).some((x) => x.includes("do not match")));
+  delete d.expectedAmount;
+  assert.deepEqual(C.invoiceIssues(d), []);
+  d.pages[0].rows[0].amount = "";
+  assert.deepEqual(C.invoiceIssues(d), []);
+  assert.deepEqual(C.rowIssues(d.pages[0].rows[0]), []);
+});
+test("a supplier without a printed net gets one calculated from its own figures, marked as such", () => {
+  assert.equal(C.derivedNet({ amount: "421.80", qty: "1" }, "net"), 421.8);
+  assert.equal(C.derivedNet({ amount: "200.56", qty: "2" }, "net"), 100.28);
+  assert.equal(C.derivedNet({ amount: "911.72", qty: "2", gst: "5", discount: "5" }, "gross"), 454.72);
+  assert.equal(C.derivedNet({ amount: "911.72", qty: "2", gst: "", discount: "5" }, "gross"), null);
+  assert.equal(C.derivedNet({ amount: "911.72", qty: "2.5" }, "net"), null);
+  assert.equal(C.derivedNet({ amount: "911.72", qty: "2" }, null), null);
+  assert.equal(C.derivedNet({ amount: "27493", qty: "2", mrp: "195" }, "net"), null);
+  assert.equal(C.derivedNet({ amount: "274.93", qty: "2", mrp: "195" }, "net"), 137.47);
+  const r = { net: "454.72", amount: "911.72", qty: "2", gst: "5", discount: "5", netDerived: { basis: "gross" } };
+  assert.equal(C.netCheck(r, "gross").status, "unknown", "a calculated net cannot confirm itself");
+  const d = fixture();
+  Object.assign(d.pages[0].rows[0], { netDerived: { basis: "net" }, reviewed: true });
+  const t = C.exportTables([d])["Verified purchases"];
+  assert.match(t[1][t[0].indexOf("Net rate source")], /Calculated from amount and quantity/);
 });
 test("editing clears review", () => {
   let d = fixture();

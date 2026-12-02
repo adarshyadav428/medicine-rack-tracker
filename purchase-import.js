@@ -11,9 +11,11 @@ import {
   createReviewReader,
 } from "./purchase-ocr.js";
 import {
+  applyDerivedNets,
   applyNetRepairs,
   applyQtyRepairs,
   autoCheck,
+  prefillRowCounts,
   reviewIssues,
   reviewPageFields,
   rowFacts,
@@ -182,6 +184,100 @@ function setBusy(value) {
 function progress(label, percent) {
   $("progress-text").textContent = batchLabel + label;
   $("progress").value = percent;
+  journey.partial = Math.max(0, Math.min(1, (percent || 0) / 100));
+  renderJourney();
+}
+// One bar for the whole job: reading the pages (60% of the machine's work),
+// rechecking and refining the values (40%), then your own checking. The first
+// half of the bar is the machine's work and the second half is yours, so it
+// reaches 100% only when every row is checked.
+const journey = {
+  stage: "idle",
+  partial: 0,
+  recheckDone: 0,
+  recheckTotal: 0,
+  cell: 0,
+  cells: 0,
+  stopped: false,
+  high: 0,
+};
+function journeyFacts() {
+  const files = lastImport?.files ?? [];
+  const finished = (f) => ["saved", "duplicate", "failed"].includes(f.status);
+  const fraction = (f) =>
+    finished(f)
+      ? 1
+      : f.totalPages
+        ? Math.min(1, ((f.pagesDone || 0) + journey.partial) / f.totalPages)
+        : 0;
+  const reading = files.length
+    ? files.reduce((sum, f) => sum + (f.status === "reading" ? fraction(f) : finished(f) ? 1 : 0), 0) / files.length
+    : journey.stage === "idle"
+      ? 1
+      : 0;
+  const pagesTotal = files.reduce((n, f) => n + (f.totalPages || 0), 0);
+  const pagesDone = files.reduce(
+    (n, f) => n + (finished(f) ? f.totalPages || 0 : Math.min(f.pagesDone || 0, f.totalPages || 0)),
+    0,
+  );
+  const rechecking = journey.recheckTotal
+    ? (journey.recheckDone + (journey.cells ? Math.max(0, journey.cell - 1) / journey.cells : 0)) / journey.recheckTotal
+    : 0;
+  const rows = docs.flatMap((d) => d.pages.flatMap((p) => p.rows));
+  const done = rows.filter((r) => r.reviewed || r.cancelled).length;
+  const auto = rows.filter((r) => r.autoChecked).length;
+  const machine =
+    journey.stage === "reading"
+      ? 0.6 * reading
+      : journey.stage === "rechecking"
+        ? 0.6 + 0.4 * Math.min(1, rechecking)
+        : 1;
+  const review = rows.length ? done / rows.length : 0;
+  let percent = Math.round(50 * machine + 50 * review);
+  // While the machine is working the bar only moves forward, so a page that
+  // restarts its own progress cannot make the whole bar step backwards.
+  if (journey.stage === "idle") journey.high = 0;
+  else percent = journey.high = Math.max(journey.high, percent);
+  return {
+    reading, rechecking, pagesTotal, pagesDone, rows: rows.length, done, auto,
+    percent,
+    interrupted: files.some((f) => ["waiting", "reading"].includes(f.status)) && journey.stage === "idle",
+  };
+}
+function renderJourney() {
+  const panel = $("journey");
+  if (!panel) return;
+  const f = journeyFacts();
+  const running = journey.stage !== "idle";
+  panel.hidden = !running && !docs.length;
+  if (panel.hidden) return;
+  $("journey-bar").value = f.percent;
+  $("journey-percent").textContent = `${f.percent}%`;
+  const state = (n) => {
+    const step = running ? (journey.stage === "reading" ? 1 : 2) : 3;
+    return n < step ? "done" : n === step ? "active" : "todo";
+  };
+  const steps = [
+    [1, "Reading pages", journey.stage === "reading"
+      ? `page ${Math.min(f.pagesDone + 1, f.pagesTotal || f.pagesDone + 1)}${f.pagesTotal ? ` of ${f.pagesTotal}` : ""}`
+      : f.interrupted ? "interrupted: select the file again to resume"
+        : `${f.pagesTotal || docs.reduce((n, d) => n + d.pages.length, 0)} pages read`],
+    [2, "Rechecking and refining values", journey.stage === "rechecking"
+      ? `page ${Math.min(journey.recheckDone + 1, journey.recheckTotal)} of ${journey.recheckTotal}${journey.cells ? `, cell ${journey.cell} of ${journey.cells}` : ""}`
+      : journey.stage === "reading" ? "waiting"
+        : journey.stopped ? "stopped before finishing" : "done"],
+    [3, "Your checks", `${f.done} of ${f.rows} rows checked${f.auto ? ` (${f.auto} by rules)` : ""}`],
+  ];
+  $("journey-steps").replaceChildren(
+    ...steps.map(([n, name, detail]) => {
+      const li = node("li", undefined, `journey-${state(n)}`);
+      li.append(node("strong", name), node("span", detail));
+      return li;
+    }),
+  );
+  $("journey-title").textContent = running
+    ? journey.stage === "reading" ? "Reading your bills" : "Rechecking and refining"
+    : f.rows && f.done === f.rows ? "All rows checked" : "Ready for your checks";
 }
 function renderReviewQueue() {
   const pageChecks = [],
@@ -298,6 +394,15 @@ function renderIssueReadings() {
 async function recheckPages(jobs) {
   const controller = new AbortController();
   extraReviewController = controller;
+  Object.assign(journey, {
+    stage: "rechecking",
+    recheckDone: 0,
+    recheckTotal: jobs.length,
+    cell: 0,
+    cells: 0,
+    stopped: false,
+  });
+  renderJourney();
   let recovered = 0,
     limited = 0,
     failures = 0;
@@ -307,15 +412,20 @@ async function recheckPages(jobs) {
       batchLabel = `Rechecking page ${index + 1} of ${jobs.length}: `;
       progress("Checking for doubtful values", 0);
       try {
+        prefillRowCounts(draft);
         recovered += applyNetRepairs(draft) + applyQtyRepairs(draft);
+        applyDerivedNets(draft);
         const result = await reviewPageFields(draft, sourcePage, {
           read: createReviewReader(),
           signal: controller.signal,
-          onCell: (cell, total) =>
+          onCell: (cell, total) => {
+            journey.cell = cell;
+            journey.cells = total;
             progress(
               `Cell ${cell} of ${total}`,
               Math.round(((cell - 1) / total) * 100),
-            ),
+            );
+          },
         });
         recovered += result.recovered;
         if (result.limited) limited++;
@@ -323,11 +433,17 @@ async function recheckPages(jobs) {
         console.error(error);
         failures++;
       }
+      journey.recheckDone = index + 1;
+      journey.cell = journey.cells = 0;
       await saveNow();
     }
   } finally {
+    journey.stopped = controller.signal.aborted;
+    journey.stage = "idle";
+    journey.partial = 0;
     extraReviewController = undefined;
     batchLabel = "";
+    renderJourney();
   }
   return `${controller.signal.aborted ? "Recheck stopped. " : ""}${recovered} draft values recovered.${limited ? " Some pages reached the recheck time limit." : ""}${failures ? " Some extra reads failed. Initial drafts are still saved." : ""} Use Batch review to inspect the remaining issues.`;
 }
@@ -366,6 +482,7 @@ function renderRail() {
   }
   renderReviewQueue();
   renderImportReceipt();
+  renderJourney();
 }
 function receiptFiles() {
   if (lastImport) return lastImport.files;
@@ -481,7 +598,7 @@ function renderDoc() {
   $("invoice-title").textContent = doc().invoice
     ? `Invoice ${doc().invoice}`
     : "Invoice details";
-  for (const key of ["seller", "invoice", "date", "expectedAmount"])
+  for (const key of ["seller", "invoice", "date"])
     $(key).value = doc()[key] || "";
   for (const key of ["identityConfirmed", "complete"])
     $(key).checked = !!doc()[key];
@@ -557,9 +674,11 @@ function renderGrid() {
         );
         input.dataset.key = key;
         input.dataset.row = r.id;
+        // Net rate can always be typed. A row waiting for a calculation shows
+        // the calculated value when there is one; typing replaces it.
         if (key === "net" && r.netMode === "calculate") {
           input.value = C.netRate(r) ?? "";
-          input.readOnly = true;
+          input.placeholder = "type the net rate";
         }
         const uncertain = flagged.has(`${r.id}:${key}`);
         if (uncertain) input.classList.add("uncertain-cell");
@@ -572,6 +691,9 @@ function renderGrid() {
             to: input.value,
           });
           r[key] = input.value;
+          applyOwnerEdit(r, key);
+          const netCell = tr.querySelector('input[data-key="net"]');
+          if (netCell && key !== "net") netCell.value = r.net ?? "";
           if (r.confidence) delete r.confidence[key];
           if (r.alternatives) delete r.alternatives[key];
           input.classList.remove("uncertain-cell");
@@ -796,6 +918,7 @@ function renderRow() {
         to: input.value,
       });
       r[key] = input.value;
+      applyOwnerEdit(r, key);
       touch(r);
       rowOptions();
     });
@@ -929,6 +1052,13 @@ function rulesFor(r) {
     });
   else if (net.status === "plausible")
     lines.push({ tone: "info", text: `Net ${net.printed.toFixed(2)} implies ${net.impliedGst}% GST. GST is not read for this supplier, so arithmetic cannot fully confirm it.` });
+  if (r.netDerived)
+    lines.push({
+      tone: "info",
+      text: `Net ${r.net} was calculated from this row's amount and quantity${r.netDerived.basis === "gross" ? " (with discount and GST)" : ""}; this supplier prints no net rate. Check quantity and amount against the scan. Type a net rate to replace it.`,
+    });
+  else if (r.netEntered)
+    lines.push({ tone: "info", text: "Net rate entered by you." });
   if (r.qtyRepair)
     lines.push({ tone: "info", text: `Quantity text "${r.qtyRepair.from || "blank"}" was restored to ${r.qtyRepair.to} because the printed net rate and amount imply exactly that.` });
   if (r.netRepair)
@@ -955,10 +1085,36 @@ function rulesFor(r) {
     });
   return lines;
 }
+// Typing a net rate always works. It replaces a waiting calculation or a
+// calculated value, and from then on the net is the owner's own figure.
+// Changing a figure that a calculated net came from recalculates it.
+function applyOwnerEdit(r, key) {
+  if (key === "net") {
+    if (r.netMode === "calculate") {
+      r.audit.push({
+        at: new Date().toISOString(),
+        field: "netMode",
+        from: "calculate",
+        to: "printed",
+      });
+      r.netMode = "printed";
+    }
+    delete r.netDerived;
+    r.netEntered = true;
+  } else if (r.netDerived && ["qty", "amount", "gst", "discount"].includes(key)) {
+    const net = C.derivedNet(r, C.supplierBasis(doc().seller));
+    if (net === null) {
+      r.net = "";
+      r.netMode = "calculate";
+      delete r.netDerived;
+    } else r.net = net.toFixed(2);
+  }
+}
 function setField(r, key, value) {
   r.audit ??= [];
   r.audit.push({ at: new Date().toISOString(), field: key, from: r[key] ?? "", to: value });
   r[key] = value;
+  applyOwnerEdit(r, key);
   if (r.confidence) delete r.confidence[key];
   if (r.alternatives) delete r.alternatives[key];
   C.invalidate(doc(), r);
@@ -999,7 +1155,8 @@ function renderRowChecks() {
     ? "Confirm cancellation · next"
     : "Checked against scan · next";
   $("calculation").hidden = r.netMode !== "calculate";
-  $("field-net").disabled = r.netMode === "calculate";
+  $("field-net").disabled = false;
+  $("field-net").placeholder = r.netMode === "calculate" ? "type the net rate" : "";
   $("calculated-net").textContent =
     `Net rate: ${C.netRate(r) === null ? "not ready" : C.netRate(r).toFixed(2)}`;
   for (const [k] of C.fields) {
@@ -1025,11 +1182,7 @@ function renderChecks() {
   renderReviewQueue();
   const issues = C.invoiceIssues(doc());
   $("invoice-issues").replaceChildren(...issues.map((t) => node("li", t)));
-  const rows = doc().pages.flatMap((p) => p.rows),
-    amounts = rows.map((r) => C.number(r.amount));
-  $("amount-sum").textContent = amounts.some((n) => n === null)
-    ? "Incomplete"
-    : `₹${amounts.reduce((a, b) => a + b, 0).toFixed(2)}`;
+  const rows = doc().pages.flatMap((p) => p.rows);
   const verified = issues.length
     ? 0
     : rows.filter((r) => r.reviewed && !r.cancelled && !C.rowIssues(r).length)
@@ -1129,7 +1282,6 @@ async function upload(
     sources: [],
     complete: false,
     identityConfirmed: false,
-    expectedAmount: "",
     createdAt: new Date().toISOString(),
   });
   const joinSelectedFiles =
@@ -1190,6 +1342,9 @@ async function upload(
         renderImportReceipt();
         if (entry) await saveNow();
       })) {
+        if (entry) entry.pagesDone = item.filePage - 1;
+        journey.partial = 0;
+        renderJourney();
         const existing = priorPages.find(
           (entry) => entry.page.filePage === item.filePage,
         );
@@ -1267,6 +1422,7 @@ async function upload(
         await saveNow();
         renderDoc();
       }
+      if (entry && source.totalPages) entry.pagesDone = source.totalPages;
       const allSaved = !Object.keys(pageErrors).length;
       for (const draft of touched)
         Object.assign(draft.sources.find((entry) => entry.hash === hash), {
@@ -1398,13 +1554,11 @@ async function exportSheet() {
   );
 }
 
-for (const key of ["seller", "invoice", "date", "expectedAmount"])
+for (const key of ["seller", "invoice", "date"])
   $(key).addEventListener("change", () => {
     doc()[key] = $(key).value;
-    if (key !== "expectedAmount") {
-      doc().identityConfirmed = false;
-      $("identityConfirmed").checked = false;
-    }
+    doc().identityConfirmed = false;
+    $("identityConfirmed").checked = false;
     touch();
   });
 for (const key of ["identityConfirmed", "complete"])
@@ -1469,6 +1623,8 @@ $("upload").onchange = caught(async (e) => {
     renderImportReceipt();
     await saveNow();
     const jobs = [];
+    Object.assign(journey, { stage: "reading", partial: 0, recheckDone: 0, recheckTotal: 0, cell: 0, cells: 0, stopped: false });
+    renderJourney();
     const result = await importBatch(f, {
       mode: $("upload-mode").value,
       upload: (files) => upload(files, false, jobs, null, receipt).catch((error) => {
@@ -1519,8 +1675,11 @@ $("upload").onchange = caught(async (e) => {
   } finally {
     batchActive = false;
     batchLabel = "";
+    journey.stage = "idle";
+    journey.partial = 0;
     setBusy(false);
     renderDoc();
+    renderJourney();
   }
 });
 $("append").onchange = caught(async (e) => {
@@ -2052,6 +2211,7 @@ try {
   currentId = docs[0]?.id || "";
   renderDoc();
   renderAutoCheckStatus();
+  renderJourney();
   loadInventory().then((loaded) => {
     inventory = loaded;
     knowledgeCache = null;

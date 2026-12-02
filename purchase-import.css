@@ -932,3 +932,50 @@ main {
 .row-rules button {
   margin-left: 0.4rem;
 }
+.journey {
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line, #cfe0dd);
+  border-radius: 0.5rem;
+  background: #fff;
+}
+.journey-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+.journey-head span {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+#journey-bar {
+  width: 100%;
+  height: 0.9rem;
+  margin: 0.4rem 0 0.6rem;
+}
+.journey-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.journey-steps li {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.35rem 0.6rem;
+  border-left: 4px solid var(--muted);
+  border-radius: 0.3rem;
+  background: var(--bg);
+  font-size: 0.9rem;
+}
+.journey-steps .journey-done {
+  border-left-color: var(--teal);
+  background: var(--soft);
+}
+.journey-steps .journey-active {
+  border-left-color: var(--amber);
+  background: #fff3e0;
+}
