@@ -907,3 +907,28 @@ main {
   max-width: 100%;
   text-align: left;
 }
+.row-rules {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+}
+.row-rules li {
+  padding: 0.35rem 0.6rem;
+  border-left: 4px solid var(--muted);
+  border-radius: 0.3rem;
+  background: var(--bg);
+  font-size: 0.92rem;
+}
+.row-rules .rule-ok {
+  border-left-color: var(--teal);
+  background: var(--soft);
+}
+.row-rules .rule-warn {
+  border-left-color: var(--amber);
+  background: #fff3e0;
+}
+.row-rules button {
+  margin-left: 0.4rem;
+}

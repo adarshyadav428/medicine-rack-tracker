@@ -12,9 +12,13 @@ import {
 } from "./purchase-ocr.js";
 import {
   applyNetRepairs,
+  applyQtyRepairs,
+  autoCheck,
   reviewIssues,
   reviewPageFields,
+  rowFacts,
 } from "./purchase-review.js";
+import { loadInventory } from "./purchase-inventory.js";
 import { SHEET_URL, connectionScript, saveGoogle } from "./purchase-google.js";
 import {
   continuesInvoice,
@@ -23,9 +27,13 @@ import {
   sourceFullyRetained,
 } from "./purchase-batch.js";
 const C = globalThis.PurchaseCore,
+  N = globalThis.PurchaseNames,
   $ = (id) => document.getElementById(id);
 let docs = [],
   templates = {},
+  memory = N.emptyMemory(),
+  inventory = { available: false, entries: [] },
+  knowledgeCache = null,
   lastImport = null,
   currentId = "",
   pageIndex = 0,
@@ -99,7 +107,13 @@ async function readSaved() {
 function saveNow() {
   clearTimeout(saveTimer);
   $("save-state").textContent = "Saving…";
-  const snapshot = structuredClone({ version: 1, docs, templates, lastImport });
+  const snapshot = structuredClone({
+    version: 1,
+    docs,
+    templates,
+    lastImport,
+    known: memory,
+  });
   saveQueue = saveQueue
     .catch(() => {})
     .then(
@@ -293,7 +307,7 @@ async function recheckPages(jobs) {
       batchLabel = `Rechecking page ${index + 1} of ${jobs.length}: `;
       progress("Checking for doubtful values", 0);
       try {
-        recovered += applyNetRepairs(draft);
+        recovered += applyNetRepairs(draft) + applyQtyRepairs(draft);
         const result = await reviewPageFields(draft, sourcePage, {
           read: createReviewReader(),
           signal: controller.signal,
@@ -615,6 +629,8 @@ function renderGrid() {
           } else {
             r.reviewed = input.checked;
             r.reviewedAt = input.checked ? new Date().toISOString() : null;
+            delete r.autoChecked;
+            learnFrom(doc(), r);
           }
           r.audit ??= [];
           r.audit.push({
@@ -803,12 +819,177 @@ function renderRow() {
   renderRowChecks();
   renderCrop();
 }
+// Names and MRPs the desk can check against: the shop inventory (read-only)
+// plus rows the owner has confirmed here.
+function knowledge() {
+  knowledgeCache ??= {
+    index: N.buildIndex([...inventory.entries, ...N.memoryEntries(memory)]),
+    aliases: memory.aliases,
+  };
+  return knowledgeCache;
+}
+// Only a row the owner ticked teaches the desk. Auto-checked rows never do,
+// so a wrong guess cannot reinforce itself.
+function learnFrom(draft, r) {
+  if (!r.reviewed || r.cancelled || r.autoChecked || !String(r.medicine ?? "").trim())
+    return;
+  const firstRead = r.audit?.find((a) => a.field === "medicine")?.from;
+  N.learn(memory, draft.seller, firstRead || r.medicine, r.medicine, C.number(r.mrp));
+  knowledgeCache = null;
+}
+function runAutoCheck(draft, onlyPage) {
+  let ticked = 0,
+    waiting = 0;
+  for (const p of draft.pages) {
+    if (onlyPage && p !== onlyPage) continue;
+    for (const r of p.rows) {
+      const verdict = autoCheck(draft, p, r, knowledge());
+      if (verdict.done || r.cancelled) continue;
+      if (!verdict.ok) {
+        waiting++;
+        continue;
+      }
+      r.reviewed = true;
+      r.reviewedAt = new Date().toISOString();
+      r.autoChecked = { at: r.reviewedAt, reasons: verdict.reasons };
+      r.audit ??= [];
+      r.audit.push({
+        at: r.reviewedAt,
+        field: "review",
+        from: "unchecked",
+        to: "auto-checked by rules",
+      });
+      ticked++;
+    }
+  }
+  return { ticked, waiting };
+}
+function undoAutoChecks(draft) {
+  let undone = 0;
+  for (const r of draft.pages.flatMap((p) => p.rows))
+    if (r.autoChecked) {
+      r.reviewed = false;
+      r.reviewedAt = null;
+      delete r.autoChecked;
+      r.audit ??= [];
+      r.audit.push({
+        at: new Date().toISOString(),
+        field: "review",
+        from: "auto-checked by rules",
+        to: "unchecked by owner",
+      });
+      undone++;
+    }
+  return undone;
+}
+function renderAutoCheckStatus(note = "") {
+  const d = doc();
+  const rows = d ? d.pages.flatMap((p) => p.rows) : [];
+  const auto = rows.filter((r) => r.autoChecked).length;
+  $("undo-auto-check").hidden = !auto;
+  $("auto-check").disabled = busy || !d;
+  const parts = [];
+  if (note) parts.push(note);
+  const core = d
+    ? d.pages.flatMap((p) =>
+        p.rows.filter((r) => !r.reviewed && autoCheck(d, p, r, knowledge()).core),
+      ).length
+    : 0;
+  if (core)
+    parts.push(`${core} unchecked row${core === 1 ? " has" : "s have"} name, MRP and net rate confirmed by your stock list and the row's arithmetic; check their batch and expiry.`);
+  if (auto) parts.push(`${auto} row${auto === 1 ? "" : "s"} auto-checked by rules. Look at them before saving.`);
+  if (d && !inventory.available && !Object.keys(memory.names).length)
+    parts.push("Stock list not available: names and MRPs cannot be matched yet, so nothing can be auto-checked. Rows you check yourself are remembered.");
+  $("auto-check-status").textContent = parts.join(" ");
+}
+function afterAutoCheck(note) {
+  scheduleSave();
+  renderGrid();
+  renderChecks();
+  renderRail();
+  renderAutoCheckStatus(note);
+  if (row()) renderRow();
+}
+function rulesFor(r) {
+  const d = doc(),
+    p = page();
+  if (!d || !p || !r || r.cancelled) return [];
+  const facts = rowFacts(d, p, r, knowledge());
+  const lines = [];
+  const net = facts.net;
+  if (r.autoChecked)
+    lines.push({ tone: "ok", text: `Auto-checked: ${r.autoChecked.reasons.join("; ")}.` });
+  if (net.status === "agree")
+    lines.push({ tone: "ok", text: `Net ${net.printed.toFixed(2)} agrees with the row's quantity and amount${facts.basis === "gross" ? ", discount and GST" : ""}.` });
+  else if (net.status === "disagree" && net.calculated !== null)
+    lines.push({
+      tone: "warn",
+      text: `Net printed ${net.printed ?? r.net} but the row's figures calculate to ${net.calculated.toFixed(2)}. A quantity or amount may be misread instead.`,
+      action: { label: `Use ${net.calculated.toFixed(2)}`, apply: () => setField(r, "net", net.calculated.toFixed(2)) },
+    });
+  else if (net.status === "plausible")
+    lines.push({ tone: "info", text: `Net ${net.printed.toFixed(2)} implies ${net.impliedGst}% GST. GST is not read for this supplier, so arithmetic cannot fully confirm it.` });
+  if (r.qtyRepair)
+    lines.push({ tone: "info", text: `Quantity text "${r.qtyRepair.from || "blank"}" was restored to ${r.qtyRepair.to} because the printed net rate and amount imply exactly that.` });
+  if (r.netRepair)
+    lines.push({ tone: "info", text: `Net text "${r.netRepair.from}" was restored to ${r.netRepair.to} because the row's own figures calculate to that.` });
+  const name = facts.name;
+  if (name.status === "known")
+    lines.push({ tone: "ok", text: "Name matches your stock list or a row you confirmed." });
+  else if (name.status === "near")
+    lines.push({
+      tone: "warn",
+      text: `Name looks like "${name.entry.name}"${name.strengthDiffers ? " (strength or digits differ; check the scan)" : ""}.`,
+      action: { label: "Use this name", apply: () => setField(r, "medicine", name.entry.name) },
+    });
+  else if (String(r.medicine ?? "").trim())
+    lines.push({ tone: "info", text: "Name is not in your stock list or confirmed rows." });
+  const mrp = facts.mrp;
+  if (mrp.status === "known-match")
+    lines.push({ tone: "ok", text: "MRP matches the known price." });
+  else if (mrp.status === "differs-from-known")
+    lines.push({
+      tone: "warn",
+      text: `MRP read as ${r.mrp || "blank"} but the known price is ${mrp.known.join(" / ")}. A new MRP is possible; check the scan.`,
+      action: mrp.suggestion ? { label: `Use ${mrp.suggestion}`, apply: () => setField(r, "mrp", String(mrp.suggestion)) } : undefined,
+    });
+  return lines;
+}
+function setField(r, key, value) {
+  r.audit ??= [];
+  r.audit.push({ at: new Date().toISOString(), field: key, from: r[key] ?? "", to: value });
+  r[key] = value;
+  if (r.confidence) delete r.confidence[key];
+  if (r.alternatives) delete r.alternatives[key];
+  C.invalidate(doc(), r);
+  scheduleSave();
+  renderGrid();
+  renderChecks();
+  renderRail();
+  renderRow();
+}
+function renderRowRules() {
+  const items = rulesFor(row()).map((line) => {
+    const li = node("li", line.text, `rule-${line.tone}`);
+    if (line.action) {
+      const button = node("button", line.action.label);
+      button.type = "button";
+      button.onclick = line.action.apply;
+      li.append(" ", button);
+    }
+    return li;
+  });
+  $("row-rules").replaceChildren(...items);
+}
 function renderRowChecks() {
   const r = row();
   if (!r) return;
+  renderRowRules();
   const issues = C.rowIssues(r);
   $("row-issues").replaceChildren(...issues.map((t) => node("li", t)));
-  $("row-status").textContent = r.reviewed
+  $("row-status").textContent = r.autoChecked
+    ? "Auto-checked by rules; confirm or edit"
+    : r.reviewed
     ? "Checked by you"
     : r.cancelled
       ? "Cancellation needs confirmation"
@@ -855,6 +1036,7 @@ function renderChecks() {
         .length;
   $("export-summary").textContent =
     `${verified} verified purchases · ${rows.filter((r) => r.cancelled).length} cancelled · ${rows.filter((r) => !r.cancelled).length - verified} awaiting checks. Unresolved entries export to Needs checking.`;
+  renderAutoCheckStatus();
 }
 function renderLayout() {
   const l = page()?.layout;
@@ -1241,7 +1423,26 @@ for (const key of ["continued", "countConfirmed"])
   $(key).onchange = () => {
     page()[key] = $(key).checked;
     touch();
+    if (key === "countConfirmed" && $(key).checked && !busy) {
+      const { ticked } = runAutoCheck(doc(), page());
+      if (ticked)
+        afterAutoCheck(`${ticked} row${ticked === 1 ? "" : "s"} on this page passed every check and ${ticked === 1 ? "was" : "were"} ticked for you.`);
+    }
   };
+$("auto-check").onclick = () => {
+  if (busy || !doc()) return;
+  const { ticked, waiting } = runAutoCheck(doc());
+  afterAutoCheck(
+    ticked
+      ? `${ticked} row${ticked === 1 ? "" : "s"} passed every check and ${ticked === 1 ? "was" : "were"} ticked. ${waiting} still need you.`
+      : `No rows passed every check. Pages need their row count confirmed first, and names and MRPs must match your stock list. ${waiting} rows need you.`,
+  );
+};
+$("undo-auto-check").onclick = () => {
+  if (busy || !doc()) return;
+  const undone = undoAutoChecks(doc());
+  afterAutoCheck(`${undone} auto-checked row${undone === 1 ? "" : "s"} returned to unchecked.`);
+};
 for (const key of ["netMode", "baseConfirmed", "cancelled", "note"])
   $(key).onchange = () => {
     const r = row();
@@ -1471,12 +1672,14 @@ $("row-form").onsubmit = caught(async (e) => {
     throw new Error("Resolve the missing values before confirming this row.");
   r.reviewed = true;
   r.reviewedAt = new Date().toISOString();
+  delete r.autoChecked;
   r.audit.push({
     at: r.reviewedAt,
     field: "review",
     from: "unchecked",
     to: r.cancelled ? "cancellation confirmed" : "checked against scan",
   });
+  learnFrom(doc(), r);
   await saveNow();
   if (rowIndex < page().rows.length - 1) rowIndex++;
   renderRow();
@@ -1844,9 +2047,20 @@ try {
     docs = state.docs || [];
     templates = state.templates || {};
     lastImport = state.lastImport || null;
+    memory = state.known?.names ? state.known : N.emptyMemory();
   }
   currentId = docs[0]?.id || "";
   renderDoc();
+  renderAutoCheckStatus();
+  loadInventory().then((loaded) => {
+    inventory = loaded;
+    knowledgeCache = null;
+    if (doc()) {
+      renderChecks();
+      renderRow();
+    }
+    renderAutoCheckStatus();
+  });
 } catch (e) {
   message(
     "Browser storage could not open. Enable site storage or use a normal browser window before uploading bills.",

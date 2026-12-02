@@ -140,6 +140,30 @@
       ? { status: "disagree", printed, calculated }
       : { status: "repair", printed, calculated, repaired };
   }
+  // The whole-number quantity that the printed net rate, amount (and discount
+  // and GST) jointly imply. Only offered for a quantity the OCR did not read
+  // as a clean whole number; a clean number that disagrees is left to the owner.
+  function impliedQuantity(row, basis) {
+    if (!basis || row.netMode === "calculate") return null;
+    const typed = number(row.qty);
+    if (typed !== null && Number.isInteger(typed) && typed > 0) return null;
+    const amount = number(row.amount),
+      net = number(row.net);
+    if (amount === null || !(net > 0) || !(amount > 0)) return null;
+    let factor = 1;
+    if (basis === "gross") {
+      const gst = number(row.gst),
+        discount = number(row.discount);
+      if (gst === null || discount === null || gst > 100 || discount > 100)
+        return null;
+      factor = (1 - discount / 100) * (1 + gst / 100);
+    }
+    const qty = Math.round((amount * factor) / net);
+    if (qty < 1 || qty > 10000) return null;
+    return Math.abs(round2((amount * factor) / qty) - net) <= NET_TOLERANCE
+      ? qty
+      : null;
+  }
   function rowIssues(row) {
     if (row.cancelled)
       return row.note?.trim() ? [] : ["Give the reason for cancellation."];
@@ -251,7 +275,10 @@
   }
   function invalidate(doc, row) {
     doc.updatedAt = new Date().toISOString();
-    if (row) row.reviewed = false;
+    if (row) {
+      row.reviewed = false;
+      delete row.autoChecked;
+    }
   }
   function exportTables(docs) {
     const columns = [
@@ -303,7 +330,9 @@
           const status = row.cancelled
             ? "Cancelled / not supplied"
             : ok
-              ? "Verified against source"
+              ? row.autoChecked
+                ? "Auto-checked by rules"
+                : "Verified against source"
               : "Needs checking";
           const cells = [
             doc.seller,
@@ -328,7 +357,9 @@
             row.gst,
             row.discount,
             status,
-            row.note || "",
+            [row.note, ok && row.autoChecked ? `Auto-checked: ${row.autoChecked.reasons.join("; ")}` : ""]
+              .filter(Boolean)
+              .join(" · "),
             row.raw || "",
             page.hash,
           ];
@@ -421,6 +452,7 @@
     netRate,
     supplierBasis,
     netCheck,
+    impliedQuantity,
     rowIssues,
     pageIssues,
     invoiceIssues,

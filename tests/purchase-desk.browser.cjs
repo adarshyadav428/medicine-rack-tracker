@@ -48,7 +48,10 @@ const server = http.createServer((req, res) => {
       writes = [];
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("request", (r) => {
-      if (/\/api\//.test(r.url())) writes.push(r.url());
+      // The only server call allowed is the read-only stock list (GET).
+      const { pathname } = new URL(r.url());
+      if (pathname.startsWith("/api/") && !(r.method() === "GET" && pathname === "/api/medicines"))
+        writes.push(`${r.method()} ${r.url()}`);
     });
     const url = `http://127.0.0.1:${server.address().port}/purchases.html`;
     await page.goto(url);
@@ -365,7 +368,7 @@ const server = http.createServer((req, res) => {
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS browser review, export, cancellation, persistence, duplicate files, backup/restore, mobile width, no inventory requests",
+      "PASS browser review, export, cancellation, persistence, duplicate files, backup/restore, mobile width, no inventory writes",
     );
   } finally {
     await browser.close();

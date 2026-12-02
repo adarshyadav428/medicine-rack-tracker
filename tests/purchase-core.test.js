@@ -218,3 +218,29 @@ test("netCheck without a GST column only accepts a net that implies a standard G
   assert.equal(C.netCheck(row("39.90"), "gross", new Set(["gst"])).status, "unknown");
   assert.equal(C.netCheck(row("2481"), "gross", unmapped).status, "disagree");
 });
+test("an auto-checked row says so in the export and loses the mark when edited", () => {
+  const d = fixture();
+  const r = d.pages[0].rows[0];
+  r.reviewed = true;
+  r.autoChecked = { at: "2026-12-02T00:00:00.000Z", reasons: ["Net matches arithmetic"] };
+  const verified = C.exportTables([d])["Verified purchases"];
+  assert.equal(verified.length, 2, "row must be in Verified purchases");
+  const header = verified[0];
+  assert.equal(verified[1][header.indexOf("Status")], "Auto-checked by rules");
+  assert.match(verified[1][header.indexOf("Notes")], /Auto-checked: Net matches arithmetic/);
+  C.invalidate(d, r);
+  assert.equal(r.reviewed, false);
+  assert.equal("autoChecked" in r, false);
+});
+test("impliedQuantity only fills a quantity the OCR could not read as a whole number", () => {
+  const row = (qty) => ({ qty, net: "39.90", amount: "400", gst: "5", discount: "5" });
+  assert.equal(C.impliedQuantity(row("2.000"), "gross"), null, "clean whole number is never overridden");
+  assert.equal(C.impliedQuantity(row("2909"), "gross"), null);
+  assert.equal(C.impliedQuantity(row("or;"), "gross"), 10);
+  assert.equal(C.impliedQuantity(row(""), "gross"), 10);
+  assert.equal(C.impliedQuantity(row("10.002"), "gross"), 10);
+  assert.equal(C.impliedQuantity({ ...row("x"), net: "39.00" }, "gross"), null, "must match the arithmetic");
+  assert.equal(C.impliedQuantity({ ...row("x"), gst: "" }, "gross"), null);
+  assert.equal(C.impliedQuantity(row("x"), null), null);
+  assert.equal(C.impliedQuantity({ qty: "?", net: "33", amount: "132" }, "net"), 4);
+});

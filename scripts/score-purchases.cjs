@@ -114,8 +114,26 @@ function pair(readRows, truthRows) {
   return { pairs, missed: truthRows.filter((t) => !used.has(t)) };
 }
 
-function score(dumpFile, truthDir = path.join(root, "private", "truth")) {
+async function loadReview() {
+  globalThis.PurchaseCore = C;
+  globalThis.PurchaseNames = require("../purchase-names");
+  const source = fs.readFileSync(path.join(root, "purchase-review.js"), "utf8");
+  return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+}
+
+// By default the desk's own repairs (lost decimal in Net, quantity implied by
+// net and amount) are applied first, as they are in the app. --raw skips them.
+async function score(dumpFile, truthDir = path.join(root, "private", "truth")) {
   const dump = JSON.parse(fs.readFileSync(dumpFile, "utf8"));
+  if (!process.argv.includes("--raw")) {
+    const { applyNetRepairs, applyQtyRepairs } = await loadReview();
+    let repaired = 0;
+    for (const d of dump.docs) {
+      for (const p of d.pages) p.layout = { columns: p.mappedColumns.map((type) => ({ type })) };
+      repaired += applyNetRepairs(d) + applyQtyRepairs(d);
+    }
+    console.log(`(after the desk's own repairs: ${repaired} values restored by arithmetic; use --raw for the reader's output alone)`);
+  }
   const truth = loadTruth(truthDir);
   const byPage = new Map();
   for (const d of dump.docs) for (const p of d.pages) byPage.set(p.filePage, { page: p, doc: d });
@@ -197,7 +215,112 @@ function score(dumpFile, truthDir = path.join(root, "private", "truth")) {
   for (const m of misses) console.log("  " + m);
 }
 
+// If the shop already stocked every medicine on these bills under the supplier's
+// spelling, how would the name rules behave on what the reader produced?
+function names(dumpFile, truthDir = path.join(root, "private", "truth")) {
+  const N = require("../purchase-names");
+  const dump = JSON.parse(fs.readFileSync(dumpFile, "utf8"));
+  const truth = loadTruth(truthDir);
+  const index = N.buildIndex(Object.values(truth).flatMap((t) => t.rows.filter((r) => !r.cancelled).map((r) => ({ name: r.name, mrps: [r.mrp] }))));
+  const byPage = new Map();
+  for (const d of dump.docs) for (const p of d.pages) byPage.set(p.filePage, p);
+  const tally = {}, notes = [];
+  for (const n of Object.keys(truth).map(Number)) {
+    const got = byPage.get(n);
+    if (!got) continue;
+    const { pairs } = pair(got.rows, truth[n].rows);
+    for (const { read, truth: tr } of pairs) {
+      if (!tr || tr.cancelled) continue;
+      const m = N.matchName(read.medicine, index);
+      const right = m.entry && N.nameKey(m.entry.name) === N.nameKey(tr.name);
+      const k = `${m.status} / ${m.status === "unknown" ? "-" : right ? "right" : "WRONG"}`;
+      tally[k] = (tally[k] || 0) + 1;
+      if (m.status !== "known" || !right) notes.push(`p${n} r${tr.ln} ${m.status}${m.strengthDiffers ? " (strength differs)" : ""}: "${read.medicine}" -> ${m.entry ? `"${m.entry.name}" ${m.score?.toFixed(2) ?? ""}` : "none"}  [truth "${tr.name}"]`);
+      const mp = N.mrpStatus(read.mrp, m.status === "known" ? m.entry.mrps : [], C.number);
+      if (mp.status === "known-match" && Math.abs(C.number(read.mrp) - tr.mrp) > 0.005) notes.push(`!!! p${n} r${tr.ln} MRP known-match but wrong`);
+    }
+  }
+  console.log("Name rules vs reader output (index = every name on these bills)");
+  for (const [k, v] of Object.entries(tally).sort()) console.log(`  ${k.padEnd(20)} ${v}`);
+  console.log("\nNot known-right:");
+  for (const n of notes) console.log("  " + n);
+}
+
+// Best case for auto-check: the shop already stocks every medicine on these bills,
+// with the right MRP, and the owner has confirmed every page's row count.
+// The number that matters is how many auto-checked rows have a WRONG Name, MRP, Net, Qty or Amount.
+async function autotick(dumpFile, truthDir = path.join(root, "private", "truth")) {
+  globalThis.PurchaseCore = C;
+  const N = require("../purchase-names");
+  globalThis.PurchaseNames = N;
+  const source = fs.readFileSync(path.join(root, "purchase-review.js"), "utf8");
+  const { autoCheck, applyNetRepairs, applyQtyRepairs } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  const dump = JSON.parse(fs.readFileSync(dumpFile, "utf8"));
+  const truth = loadTruth(truthDir);
+  const index = N.buildIndex(Object.values(truth).flatMap((t) => t.rows.filter((r) => !r.cancelled).map((r) => ({ name: r.name, mrps: [r.mrp] }))));
+  const knowledge = { index, aliases: {} };
+  let ticked = 0, total = 0, coreCount = 0;
+  const bySupplier = {}, wrong = [], coreWrong = [], blockedBy = {};
+  for (const d of dump.docs) {
+    for (const p of d.pages) {
+      p.countConfirmed = true;
+      p.layout = { columns: p.mappedColumns.map((type) => ({ type })) };
+      p.id ??= "p" + p.filePage;
+    }
+    applyNetRepairs(d);
+    applyQtyRepairs(d);
+    for (const p of d.pages) {
+      const t = truth[p.filePage];
+      if (!t) continue;
+      const { pairs } = pair(p.rows, t.rows);
+      for (const { read, truth: tr } of pairs) {
+        if (!tr || tr.cancelled) continue;
+        total++;
+        const supplier = t.meta.seller;
+        const v = autoCheck(d, p, read, knowledge);
+        (bySupplier[supplier] ??= { ticked: 0, rows: 0, core: 0 }).rows++;
+        if (v.core) {
+          coreCount++;
+          bySupplier[supplier].core++;
+          const off = [];
+          if (norm(read.medicine) !== norm(tr.name)) off.push("name");
+          if (Math.abs((C.number(read.mrp) ?? -1) - tr.mrp) > 0.005) off.push("mrp");
+          if (Math.abs((C.number(read.net) ?? -1) - tr.net) > 0.005) off.push("net");
+          if (Math.abs((C.number(read.qty) ?? -1) - tr.qty) > 0.0005) off.push("qty");
+          if (Math.abs((C.number(read.amount) ?? -1) - tr.amount) > 0.005) off.push("amount");
+          if (off.length) coreWrong.push(`p${p.filePage} r${tr.ln}: ${off.join(", ")}`);
+        }
+        if (!v.ok) {
+          for (const b of new Set(v.blockers.map((x) => x.split(/[:.]/)[0].replace(/[0-9]+/g, "#").slice(0, 60))))
+            blockedBy[b] = (blockedBy[b] || 0) + 1;
+          continue;
+        }
+        ticked++;
+        bySupplier[supplier].ticked++;
+        const bad = [];
+        if (norm(read.medicine) !== norm(tr.name)) bad.push(`name "${read.medicine}" vs "${tr.name}"`);
+        if (Math.abs((C.number(read.mrp) ?? -1) - tr.mrp) > 0.005) bad.push(`mrp ${read.mrp} vs ${tr.mrp}`);
+        if (Math.abs((C.number(read.net) ?? -1) - tr.net) > 0.005) bad.push(`net ${read.net} vs ${tr.net}`);
+        if (Math.abs((C.number(read.qty) ?? -1) - tr.qty) > 0.0005) bad.push(`qty ${read.qty} vs ${tr.qty}`);
+        if (Math.abs((C.number(read.amount) ?? -1) - tr.amount) > 0.005) bad.push(`amount ${read.amount} vs ${tr.amount}`);
+        if (bad.length) wrong.push(`p${p.filePage} r${tr.ln}: ${bad.join("; ")}`);
+      }
+    }
+  }
+  console.log(`Auto-checked ${ticked} of ${total} rows (best case: every name and MRP already known)`);
+  console.log(`Name, MRP and Net all confirmed independently of the OCR (core): ${coreCount} of ${total}; of those, wrong in any of name/MRP/net/qty/amount: ${coreWrong.length}`);
+  for (const w of coreWrong) console.log("  !!! core " + w);
+  for (const [k, v] of Object.entries(bySupplier)) console.log(`  ${k.padEnd(28)} core ${v.core}/${v.rows}   fully auto-checked ${v.ticked}/${v.rows}`);
+  console.log(`
+AUTO-CHECKED ROWS WITH A WRONG VALUE: ${wrong.length}`);
+  for (const w of wrong) console.log("  !!! " + w);
+  console.log("\nWhat held rows back (a row can have several reasons):");
+  for (const [k, v] of Object.entries(blockedBy).sort((a, b) => b[1] - a[1])) console.log(`  ${String(v).padStart(3)}  ${k}`);
+}
+
 const [cmd, a, b] = process.argv.slice(2);
 if (cmd === "run" && a) run(path.resolve(a), path.resolve(b || path.join(root, "private", "runs", "latest.json"))).catch((e) => { console.error(e); process.exit(1); });
-else if (cmd === "score" && a) score(path.resolve(a), b && path.resolve(b));
+else if (cmd === "autotick" && a) autotick(path.resolve(a)).catch((e) => { console.error(e); process.exit(1); });
+else if (cmd === "names" && a) names(path.resolve(a));
+else if (cmd === "score" && a) score(path.resolve(a), b && !b.startsWith("--") ? path.resolve(b) : undefined).catch((e) => { console.error(e); process.exit(1); });
 else console.log("usage: node scripts/score-purchases.cjs run <file.pdf> [out.json]\n       node scripts/score-purchases.cjs score <dump.json> [truthDir]");

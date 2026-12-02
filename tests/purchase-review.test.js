@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const C = require("../purchase-core");
 globalThis.PurchaseCore = C;
+const N = require("../purchase-names");
+globalThis.PurchaseNames = N;
 
 function fixture(changes = {}) {
   const row = {
@@ -208,6 +210,77 @@ async function main() {
   owned.row.reviewed = true;
   assert.equal(applyNetRepairs(owned.draft), 0);
   console.log("PASS net rate is checked against the row's own arithmetic");
+
+  const { autoCheck } = await import(
+    `data:text/javascript,${encodeURIComponent(source)}`
+  );
+  const knowledge = (name = "Example 10 mg", mrps = [150]) => ({
+    index: N.buildIndex([{ name, mrps }]),
+    aliases: {},
+  });
+  const passing = (changes = {}) => {
+    const made = gross("39.90");
+    Object.assign(made.row, changes);
+    return made;
+  };
+  const verdict = (made, k = knowledge()) =>
+    autoCheck(made.draft, made.page, made.row, k);
+  let tick = verdict(passing());
+  assert.equal(tick.ok, true, tick.blockers.join(" | "));
+  assert.match(tick.reasons.join(" "), /Net 39\.90 matches amount ÷ qty × discount × GST/);
+  // Each missing proof blocks the tick on its own.
+  const blocked = (made, k, pattern) => {
+    const result = verdict(made, k);
+    assert.equal(result.ok, false);
+    assert.match(result.blockers.join(" | "), pattern);
+  };
+  const unconfirmed = passing();
+  unconfirmed.page.countConfirmed = false;
+  blocked(unconfirmed, undefined, /row count/);
+  blocked(passing({ net: "37.90" }), undefined, /misread|not confirmed/);
+  blocked(passing({ net: "39.90", amount: "401" }), undefined, /not confirmed by the row's own arithmetic/);
+  blocked(passing(), knowledge("Example 10 mgg"), /Name looks like "Example 10 mgg"/);
+  blocked(passing(), knowledge("Something else"), /not in your stock list/);
+  blocked(passing(), knowledge("Example 10 mg", [140]), /MRP differs from the known 140/);
+  blocked(passing(), knowledge("Example 10 mg", []), /nothing known to check/);
+  blocked(passing({ confidence: { batch: 40 } }), undefined, /Batch/);
+  blocked(passing({ expiry: "" }), undefined, /Expiry/);
+  blocked(passing({ cancelled: true, note: "x" }), undefined, /Cancelled/);
+  blocked(passing({ netMode: "calculate" }), undefined, /calculated/);
+  const unmappedGst = passing();
+  unmappedGst.page.layout.columns = unmappedGst.page.layout.columns.filter((c) => c.type !== "gst");
+  unmappedGst.row.gst = "";
+  blocked(unmappedGst, undefined, /GST is not read/);
+  blocked(passing({ seller: "x" }), { index: null }, /not in your stock list/);
+  const unknownSupplier = passing();
+  unknownSupplier.draft.seller = "Example";
+  blocked(unknownSupplier, undefined, /not confirmed by the row's own arithmetic/);
+  const done = passing();
+  done.row.reviewed = true;
+  assert.equal(verdict(done).done, true);
+  console.log("PASS auto-check needs arithmetic, a known name, a known MRP and a confirmed page");
+
+  const { applyQtyRepairs } = await import(
+    `data:text/javascript,${encodeURIComponent(source)}`
+  );
+  const garbled = gross("39.90");
+  garbled.row.qty = "or;";
+  assert.equal(applyQtyRepairs(garbled.draft), 1);
+  assert.equal(garbled.row.qty, "10");
+  assert.deepEqual(garbled.row.qtyRepair, { from: "or;", to: "10" });
+  assert.equal(garbled.row.alternatives.qty, "or;");
+  assert.equal(netFlag(garbled), undefined);
+  // A fractional quantity is never auto-checked even though the net agrees within tolerance.
+  const fractional = passing({ qty: "10.002" });
+  assert.equal(verdict(fractional).core, false);
+  assert.match(verdict(fractional).blockers.join(" "), /whole number/);
+  // A clean quantity that conflicts with the net is flagged, not overwritten.
+  const conflict = gross("39.90");
+  conflict.row.qty = "11";
+  assert.equal(applyQtyRepairs(conflict.draft), 0);
+  assert.equal(conflict.row.qty, "11");
+  assert.ok(netFlag(conflict));
+  console.log("PASS quantity is restored from the net rate and amount only when unreadable");
 }
 main().catch((error) => {
   console.error("FAIL local purchase recheck", error);
