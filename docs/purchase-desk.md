@@ -1,6 +1,6 @@
 # Purchase bills
 
-Open **Purchase bills** from Home, Medicine Database or Billing. This is a separate purchase register; it never calls the inventory replacement importer or writes stock, racks, selling prices, bills, or customers.
+Open **Purchase bills** from Home, Medicine Database or Billing. This is a separate purchase register. It never calls the inventory replacement importer or writes stock, racks, selling prices, bills, or customers. Its one contact with the shop app is a **read-only** `GET /api/medicines`, made once per page load and used only for medicine names and MRPs (see [Checks the desk makes for you](#checks-the-desk-makes-for-you)). If you are not signed in to the shop app, or that request fails, the desk works as before and says the stock list is unavailable.
 
 For a local preview, run `npm run purchases` and open <http://127.0.0.1:4321/purchases.html>. That preview serves only this feature, not the rest of the shop app.
 
@@ -35,6 +35,30 @@ The script retains other invoices and replaces only the current invoice's record
 7. Download the spreadsheet. It contains **Verified purchases**, **Needs checking**, and **Invoice record**. It opens in Excel or Google Sheets. It is **not** an inventory replacement file.
 
 Missing expiry, batch, rate, medicine, pack or quantity remains unresolved. Month/year expiry is kept as month precision, not an invented day. Batch characters and decimal points are not repaired by guessing. A valid-looking but incorrect OCR result is still possible: every row must be checked.
+
+## Checks the desk makes for you
+
+These checks exist because name, MRP and net rate are the figures that must be right. They never replace looking at the scan; they tell you which rows deserve less doubt.
+
+- **Net rate arithmetic.** Each row is checked against its own figures. For Vimal, Guddu, Sharma and Agrawal (Amount printed before discount and GST): `net = amount ÷ qty × (1 − discount%) × (1 + GST%)`. For Shree Hari, Hariom, Pashu and Milan (Amount printed after both): `net = amount ÷ qty`. A printed net within ₹0.02 of that **agrees**, which also confirms the quantity, amount, discount and GST on that row. A printed net that disagrees (for example 41.59 where the row calculates to 43.59) is flagged with both numbers and a **Use** button; it is never overwritten silently. Supplier bases were checked by hand against every row of one real bill, so a supplier that is not listed gets no arithmetic verdict. Guddu does not read its SGST and CGST columns, so its net can only be shown to imply a standard GST rate; it is never confirmed by arithmetic.
+- **Lost decimals.** A printed net with no decimal point (`2481`, `199 86`) is restored (`24.81`, `199.86`) only when the restored value matches the arithmetic. The original text is kept in the row's alternative readings.
+- **Quantity.** A quantity that did not read as a whole number (`or;`, `2.000`‑style junk, blank) is restored only when the printed net and amount imply exactly one whole number. A clean whole number that conflicts with the net is flagged, not replaced. A fractional quantity is never auto-confirmed.
+- **Names and MRPs.** The desk reads your inventory (names and MRPs only) and remembers the rows you tick. A name is **known** only on an exact match once spacing, case and punctuation are ignored. A similar name is a suggestion with a **Use this name** button, and a different strength digit is called out (`SMG` for `5MG`). An MRP is compared with the known prices for that medicine; a different MRP is shown, not applied, because a supplier can issue a new MRP.
+- **Auto-check.** Once you confirm a page's row count and crossed-out items, rows that pass everything are ticked for you: net, quantity and amount agree by arithmetic; the name is known; the MRP matches a known price; every other cell was read clearly and consistently. Printed row number and pack only need to be present. **Batch and expiry have no second source**, so an auto-checked row means they were read clearly, not that they were verified. Auto-checked rows are labelled in the table, in the export (Status `Auto-checked by rules`, with the reasons in Notes) and in the Google Sheet. **Undo auto-checks** returns them to unchecked, and editing any cell of an auto-checked row withdraws its tick. Only rows you tick yourself teach the desk, so a wrong guess cannot reinforce itself. Invoice identity, completeness and the expected total always stay yours to confirm.
+- **What these checks cannot see.** Pen crossings and handwritten changes (hence the page confirmation), a wrong batch or expiry, and a medicine that is not yet in the stock list. If the stock list matches few supplier spellings, few rows will qualify; ticking rows yourself fills the memory for next time.
+
+## Measuring accuracy
+
+`scripts/score-purchases.cjs` reads a real PDF in a browser and scores name, MRP, net rate, quantity and amount per supplier against a hand-checked reference. The PDF and the reference stay on your computer: `private/` is git-ignored and real invoices are never committed.
+
+```powershell
+node scripts/score-purchases.cjs run "C:\path\Bills.pdf" private/runs/latest.json
+node scripts/score-purchases.cjs score private/runs/latest.json
+node scripts/score-purchases.cjs names private/runs/latest.json
+node scripts/score-purchases.cjs autotick private/runs/latest.json
+```
+
+The reference is `private/truth/pageNN.json` (one file per PDF page: `meta.seller`, `meta.basis`, and per row `ln, name, qty, mrp, net, netPrinted, amount, dis, gst, cancelled, ambiguous`). It was transcribed from the scan and every row was checked against the arithmetic above, so it is a careful reading, not a human audit; spot-check some rows before quoting accuracy. `score` applies the desk's own repairs first (`--raw` shows the reader alone), `names` simulates a stock list that already holds every name, and `autotick` reports how many rows would be auto-checked and how many of those have a wrong value, which must be zero.
 
 ## Supplier layouts
 
